@@ -10,7 +10,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
 </p>
 
-<p align="center"><img src="docs/images/hero.png" alt="ZPlayer playing a video on an Android phone" width="860"></p>
+<p align="center"><img src="docs/images/hero.png" alt="ZPlayer on Android: a video with subtitles, casting to a TV, Network Stream, lyrics, movies and favorites" width="860"></p>
 
 <p align="center">
   <a href="https://github.com/Huerte/ZPlayer/releases/latest/download/ZPlayer.apk"><img alt="Download for Android" src="docs/images/badge-android.svg" width="210" height="56"></a>
@@ -31,7 +31,16 @@
 | **Music** | A queue you can reorder, playlists, and lyrics that follow the song |
 | **Network Stream** | Public channels you can search, plus your own playlists |
 | **Cast to TV** | Change subtitles and their timing without restarting the video |
-| **Files** | Favorites with filters and search, private folder, trash, history, and a list of just your movies |
+| **Files** | Favorites with filters and search, private folder, trash, history, and a Movies list that picks out your films |
+
+## Screenshots
+
+<p align="center"><img src="docs/images/player.jpg" alt="Video player with subtitles" width="820"><br><sub>Video player with subtitles you can drag and resize</sub></p>
+
+<table align="center">
+<tr><td align="center"><img src="docs/images/cast.jpg" alt="Cast to TV" width="260"><br><sub>Cast to TV</sub></td><td align="center"><img src="docs/images/stream.jpg" alt="Network Stream" width="260"><br><sub>Network Stream</sub></td><td align="center"><img src="docs/images/lyrics.jpg" alt="Lyrics" width="260"><br><sub>Lyrics</sub></td></tr>
+<tr><td align="center"><img src="docs/images/movies.jpg" alt="Movies" width="260"><br><sub>Movies</sub></td><td align="center"><img src="docs/images/favorites.jpg" alt="Favorites" width="260"><br><sub>Favorites</sub></td><td></td></tr>
+</table>
 
 ## Install
 

@@ -304,16 +304,6 @@ class TourTest {
         pull("video"); press("Music"); pull("music"); press("Playlist"); pull("playlist"); press("My Favorites"); pull("favorites"); back(); press("Video")
     }
 
-    /** Pictures for the README, with a video drawn for it. Skipped when that isn't on the phone. */
-    @Test fun readmePictures() {
-        org.junit.Assume.assumeTrue(File("/sdcard/Movies/PlayerTest/Evening at the lake.mp4").exists())
-        val was = on { app.prefs.rotation }; on { app.prefs.rotation = 2 }
-        try {
-            player("Evening at the lake.mp4"); on { app.hub.pause(); app.hub.seekTo(24_000) }; SystemClock.sleep(1500); showControls(); snap("m1_player")
-            press("Subtitle"); press("Subtitle delay*"); press("Subtitles later"); press("Subtitles later"); press("Subtitles later"); SystemClock.sleep(900); snap("m2_sync"); on { app.hub.setDelays(0, 0) }; touch(400f, 300f, 400f, 300f, steps = 1); SystemClock.sleep(500)
-        } finally { on { app.prefs.rotation = was } }
-    }
-
     @Test fun gestures() {
         player(); on { app.hub.seekTo(2000) }; val w = ins.targetContext.resources.displayMetrics; val wide = maxOf(w.widthPixels, w.heightPixels).toFloat(); val high = minOf(w.widthPixels, w.heightPixels).toFloat()
         val audio = app.getSystemService(android.media.AudioManager::class.java); val was = audio.getStreamVolume(3); val bright = on { app.prefs.brightness }
