@@ -38,7 +38,7 @@ class TourTest {
     private fun see(s: String, ms: Long = 6000) = until("\"$s\"", ms) { nodes().firstOrNull { it.isCalled(s) } }
     private fun press(s: String, last: Boolean = false, ms: Long = 6000) {
         val begin = SystemClock.uptimeMillis()
-        val n = until("\"$s\"", ms) { if (SystemClock.uptimeMillis() - begin > 3000 && nodes().none { it.isCalled(s) }) { nodes().filter { it.isScrollable }.lastOrNull()?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD); SystemClock.sleep(350) }; nodes().filter { it.isCalled(s) }.toList().let { if (last) it.lastOrNull() else it.firstOrNull() } }
+        val n = until("\"$s\"", ms) { if (SystemClock.uptimeMillis() - begin > 3000 && nodes().none { it.isCalled(s) }) { nodes().filter { it.isScrollable }.forEach { it.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) }; SystemClock.sleep(350) }; nodes().filter { it.isCalled(s) }.toList().let { if (last) it.lastOrNull() else it.firstOrNull() } }
         var c: AccessibilityNodeInfo? = n
         while (c != null && !c.isClickable) c = c.parent
         val target = c ?: n
@@ -261,6 +261,7 @@ class TourTest {
         on { (screen as MainActivity).playVideo(listOf(m), 0) }; until("playing") { if (on { app.hub.playing }) true else null }; SystemClock.sleep(1500); back(); SystemClock.sleep(2000)
         assertTrue("floating", on { app.hub.floating })
         ins.uiAutomation.serviceInfo = ins.uiAutomation.serviceInfo.apply { flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        SystemClock.sleep(1500) // it glides to its place first
         val r = android.graphics.Rect(); until("the window") { ins.uiAutomation.windows.firstOrNull { it.isInPictureInPictureMode }?.also { it.getBoundsInScreen(r) } }
         val d = app.resources.displayMetrics
         shell("input swipe ${r.centerX()} ${r.centerY()} ${d.widthPixels / 2} ${d.heightPixels - 60} 1800")

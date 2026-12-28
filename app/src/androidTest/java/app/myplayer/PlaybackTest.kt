@@ -10,6 +10,8 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.myplayer.data.Subtitles
+import app.myplayer.data.FoundSub
 import app.myplayer.data.OnlineSubtitles
 import app.myplayer.data.OpenSubtitles
 import app.myplayer.data.SubSource
@@ -127,11 +129,11 @@ class PlaybackTest {
         try {
             val r = both.search("Train to Busan 2016", listOf("en", "tl"), null, "Train.to.Busan.2016.1080p.BluRay.mkv")
             assertTrue("${r.list.take(3)}", r.switched && r.list.any { it.language == "en" } && r.list.any { it.language == "tl" })
-            assertTrue(app.myplayer.data.Subtitles.parse(both.download(r.list[0]), "a.srt", "").size > 100)
+            assertTrue(Subtitles.parse(both.download(r.list[0]), "a.srt", "").size > 100)
             val show = both.search("Breaking Bad S02E03", listOf("en"), null, "Breaking.Bad.S02E03.1080p.BluRay.mkv").list
             assertTrue("${show.take(3)}", show.isNotEmpty() && show[0].name.contains(Regex("(?i)s02e03")))
             // A download that OpenSubtitles refuses must say so, so the list is searched again.
-            assertTrue(runCatching { both.download(app.myplayer.data.FoundSub(1, "x", "en", 0, false)) }.exceptionOrNull() is Unavailable)
+            assertTrue(runCatching { both.download(FoundSub(1, "x", "en", 0, false)) }.exceptionOrNull() is Unavailable)
         } finally { OnlineSubtitles.pausedUntil = 0 }
     }
 
