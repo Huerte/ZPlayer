@@ -11,6 +11,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 /** What a search is about, read from the words typed: "Show S02E03" or "Movie 2016". */
@@ -70,7 +74,8 @@ class SubSource(private val key: String, private val base: String = "https://api
         }
     }
 
-    fun download(s: FoundSub): ByteArray = pick(call("/subtitles/${s.fileId}/download"), s.wanted)
+    private val kept = ConcurrentHashMap<Long, ByteArray>()
+    fun download(s: FoundSub): ByteArray = kept[s.fileId] ?: pick(call("/subtitles/${s.fileId}/download"), s.wanted).also { kept[s.fileId] = it }
 
     private fun call(path: String): ByteArray {
         if (key.isEmpty()) throw Unavailable("Online subtitles aren't set up in this build.")
@@ -133,18 +138,39 @@ class SubSource(private val key: String, private val base: String = "https://api
 /** The service answered but can't help now: today's limit is reached, it refused the key, or it has a fault. */
 class Unavailable(message: String, val until: Long = 0) : IOException(message)
 
-/** [switched] is true when SubSource gave the list. */
+/** [switched] is true when OpenSubtitles couldn't help and SubSource gave the list. */
 class SubResults(val list: List<FoundSub>, val switched: Boolean)
 
-/** OpenSubtitles.com first, because it can match the exact file. SubSource when that is used up, refuses or finds nothing. */
+/** Asks both services at once and puts what suits the video best on top. */
 class OnlineSubtitles(private val first: OpenSubtitles, private val second: SubSource) {
 
-    fun search(query: String, languages: List<String>, hash: String?, file: String): SubResults {
-        var failed: Exception? = null
-        if (System.currentTimeMillis() >= pausedUntil) try {
-            first.search(query, languages, hash).ifEmpty { null }?.let { return SubResults(it, false) }
-        } catch (e: Unavailable) { failed = e; pause(e) }
-        return try { SubResults(second.search(query, languages, file), true) } catch (e: Exception) { throw failed ?: e }
+    /** [length] is the video's, in milliseconds, or 0 when unknown. */
+    fun search(query: String, languages: List<String>, hash: String?, file: String, length: Long = 0): SubResults {
+        val pool = Executors.newFixedThreadPool(5) { r -> Thread(r, "subtitles").apply { isDaemon = true } }
+        try {
+            val w = Wanted(query)
+            val paused = System.currentTimeMillis() < pausedUntil
+            val a = if (paused) null else pool.submit(Callable { runCatching { first.search(query, languages, hash) } })
+            val b = pool.submit(Callable { runCatching { second.search(query, languages, file) } })
+            val one = a?.get()
+            val two = b.get()
+            val failed = one?.exceptionOrNull()
+            if (failed is Unavailable) pause(failed)
+            val here = one?.getOrNull().orEmpty().filter { it.exact || w.allows(it.name) }
+            val there = check(two.getOrNull().orEmpty(), length, pool)
+            if (here.isEmpty() && there.isEmpty()) (failed ?: two.exceptionOrNull())?.let { throw it }
+            return SubResults(rank(here + there, file, length, w), (paused || failed != null) && there.isNotEmpty())
+        } finally { pool.shutdown() }
+    }
+
+    /** Reads the likeliest ones from SubSource to see where they end. OpenSubtitles counts every download, so those are left alone. */
+    private fun check(list: List<FoundSub>, length: Long, pool: java.util.concurrent.ExecutorService): List<FoundSub> {
+        if (length < 60_000 || list.isEmpty()) return list
+        val each = maxOf(2, 8 / list.distinctBy { it.language }.size)
+        val some = list.groupBy { it.language }.values.flatMap { l -> (l.take((each + 1) / 2) + l.sortedByDescending { it.downloads }).distinct().take(each) }.take(8)
+        val ends = pool.invokeAll(some.map { s -> Callable { s.id to left(second.download(s), length) } }, 7, TimeUnit.SECONDS)
+            .mapNotNull { f -> runCatching { f.get() }.getOrNull() }.toMap()
+        return list.map { s -> ends[s.id]?.let { s.copy(left = it) } ?: s }
     }
 
     /** Throws [Unavailable] when OpenSubtitles.com can't give more today. Searching again then uses SubSource. */
@@ -152,5 +178,29 @@ class OnlineSubtitles(private val first: OpenSubtitles, private val second: SubS
 
     private fun pause(e: Unavailable) { pausedUntil = maxOf(pausedUntil, if (e.until > 0) e.until else System.currentTimeMillis() + 60_000) }
 
-    companion object { @Volatile var pausedUntil = 0L }
+    companion object {
+        @Volatile var pausedUntil = 0L
+        private const val POPULAR = 5
+        /** Credits and links people add after the last spoken line. */
+        private val ADDED = Regex("""(?i)www\.|https?:|\.(com|org|net|tv)\b|subtitle|\bsubs?\b|\bsync|correct|translat|encoded|ripped|uploaded|opensub|subscene|addic7ed""")
+
+        /** How much video is left after the last spoken line. */
+        fun left(bytes: ByteArray, length: Long): Long? = if (length <= 0) null else
+            runCatching { Subtitles.parse(bytes, "a.srt") }.getOrNull()?.filter { !ADDED.containsMatchIn(it.text) }?.maxOfOrNull { it.end }?.let { length - it }
+
+        /** This very file, then the closest in length, then the most downloaded, then the rest by how alike the file names are. */
+        fun rank(all: List<FoundSub>, file: String, length: Long, w: Wanted): List<FoundSub> {
+            // The same release has the same timing, whichever service or language it comes from.
+            val known = all.filter { it.left != null }.associate { Wanted.plain(it.name) to it.left }
+            val list = all.distinctBy { it.id }.map { s -> if (s.left == null) known[Wanted.plain(s.name)]?.let { s.copy(left = it) } ?: s else s }
+            val exact = list.filter { it.exact }
+            val fits = (list - exact.toSet()).filter { it.fits(length) == true }.sortedWith(compareBy<FoundSub> { it.poor }.thenBy { Math.abs(it.left!!) / 2000 }.thenByDescending { it.downloads })
+            val others = (list - exact.toSet() - fits.toSet())
+            val (good, bad) = others.partition { !it.poor && it.fits(length) != false }
+            // For an episode, its own subtitles go before those of whole seasons.
+            val popular = good.sortedWith(compareByDescending<FoundSub> { w.names(it.name) }.thenByDescending { it.downloads }).take(POPULAR)
+            val alike = compareByDescending<FoundSub> { w.names(it.name) }.thenByDescending { Wanted.shared(it.name, file) }.thenByDescending { it.downloads }
+            return exact + fits + popular + (good - popular.toSet()).sortedWith(alike) + bad.sortedWith(compareBy<FoundSub> { it.fits(length) == false }.then(alike))
+        }
+    }
 }

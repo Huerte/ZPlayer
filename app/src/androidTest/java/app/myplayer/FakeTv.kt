@@ -43,7 +43,8 @@ class FakeTv(keys: InputStream) {
     @Volatile var bytes = 0L
     @Volatile var type = ""
     @Volatile var rejectLoads = false
-    @Volatile var ignoreSubtitles = false
+    /** Stops fetching subtitles, like a player that lost interest. */
+    @Volatile var ignoreSubtitles = false; set(v) { field = v; if (v) forget() }
     @Volatile var refuse = false
 
     init {
@@ -85,6 +86,7 @@ class FakeTv(keys: InputStream) {
                     "LOAD" -> {
                         loads += o
                         if (rejectLoads) { send(s, me, m.space, JSONObject().put("type", "LOAD_FAILED").put("requestId", id)); return }
+                        fetchAll(o)
                         media++; content = o.getJSONObject("media").getString("contentId")
                         set("BUFFERING", o.optDouble("currentTime", 0.0))
                         style = o.getJSONObject("media").optJSONObject("textTrackStyle") ?: JSONObject()
@@ -104,11 +106,23 @@ class FakeTv(keys: InputStream) {
         }
     }
 
+    // Like the real player: every track is fetched once when the video loads, six at a time, and never again.
+    private var fetching = java.util.concurrent.Executors.newFixedThreadPool(6)
+    private val lines = CopyOnWriteArrayList<HttpURLConnection>()
+    private var texts = mapOf<Int, java.util.concurrent.Future<String>>()
+    private fun forget() { fetching.shutdownNow(); lines.forEach { c -> Thread { runCatching { c.disconnect() } }.start() }; lines.clear() }
+    private fun fetchAll(o: JSONObject) {
+        forget()
+        if (ignoreSubtitles) return
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(6); fetching = pool
+        val t = o.getJSONObject("media").optJSONArray("tracks") ?: return
+        texts = (0 until t.length()).map { t.getJSONObject(it) }.associate { k -> k.getInt("trackId") to pool.submit(java.util.concurrent.Callable { val c = URL(k.getString("trackContentId")).openConnection() as HttpURLConnection; lines += c; c.inputStream.use { String(it.readBytes()) }.also { lines -= c } }) }
+    }
+
     private fun ids(o: JSONObject) = o.optJSONArray("activeTrackIds")?.let { a -> (0 until a.length()).map { a.getInt(it) } }.orEmpty()
     private fun use(ids: List<Int>) {
         if (ignoreSubtitles) { active = ids; return }
-        val tracks = loads.last().getJSONObject("media").getJSONArray("tracks")
-        words = ids.joinToString { n -> URL((0 until tracks.length()).map { tracks.getJSONObject(it) }.first { it.getInt("trackId") == n }.getString("trackContentId")).readText() }
+        words = ids.joinToString { n -> texts.getValue(n).get(8, java.util.concurrent.TimeUnit.SECONDS) }
         active = ids
     }
 

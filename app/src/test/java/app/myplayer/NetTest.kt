@@ -5,7 +5,10 @@ package app.myplayer
 
 import app.myplayer.data.Channel
 import app.myplayer.data.Channels
+import app.myplayer.data.FoundSub
+import app.myplayer.data.OnlineSubtitles
 import app.myplayer.data.OpenSubtitles
+import app.myplayer.data.Wanted
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -62,6 +65,20 @@ class NetTest {
         fun of(q: String) = String(app.myplayer.data.SubSource.pick(out.toByteArray(), app.myplayer.data.Wanted(q)))
         assertEquals("three", of("Show S02E03")); assertEquals("two", of("Show"))
         assertTrue(runCatching { of("Show S02E09") }.isFailure)
+    }
+
+    @Test fun bestSubtitlesFirst() {
+        val film = 7_080_000L // 1:58:00
+        fun srt(end: String, more: String = "") = "1\n00:00:10,000 --> 00:00:12,000\nHello\n\n2\n01:40:00,000 --> $end\nBye\n\n$more".toByteArray()
+        assertEquals(480_000L, OnlineSubtitles.left(srt("01:50:00,000", "3\n01:57:50,000 --> 01:57:59,000\nSubtitles by www.example.com\n\n"), film))
+        val w = Wanted("Train to Busan 2016")
+        fun s(id: Long, name: String, dl: Int, left: Long? = null, exact: Boolean = false, poor: Boolean = false) = FoundSub(id, name, "en", dl, exact, null, left, poor)
+        val list = listOf(s(1, "Busan.WEB", 10), s(2, "Busan.BluRay.GRP", 5), s(3, "Busan.Longer", 9000, -300_000), s(4, "Busan.HD", 900, 480_000), s(5, "Busan.Near", 20, 300_000),
+            s(6, "This file", 1, exact = true), s(7, "Busan.CD1", 99999, poor = true), s(8, "busan near", 70)) + (20L..26L).map { s(it, "Other $it", 1000 + it.toInt()) }
+        val got = OnlineSubtitles.rank(list, "Busan.2016.BluRay.GRP.mkv", film, w).map { it.id }
+        assertEquals("this file, closest length, most downloaded, alike, poor ones", listOf(6L, 8, 5, 4, 26, 25, 24, 23, 22, 2, 1, 21, 20, 7, 3), got)
+        val show = Wanted("Show S02E03")
+        assertEquals(1L, OnlineSubtitles.rank(listOf(s(2, "Show Season 2", 900), s(1, "Show.S02E03.WEB", 3)), "Show.S02E03.mkv", 0, show)[0].fileId)
     }
 
     @Test fun hashesLikeOpenSubtitles() {

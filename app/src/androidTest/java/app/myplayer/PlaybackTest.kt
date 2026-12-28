@@ -124,6 +124,17 @@ class PlaybackTest {
         assertTrue("$found", found.size > 5 && found.all { it.fileId > 0 && it.language == "en" })
     }
 
+    /** The film runs 1:58, and some subtitles online are for other cuts. */
+    @Test fun closestLengthComesFirst() {
+        val length = 7_080_000L
+        val from = SystemClock.elapsedRealtime()
+        val r = OnlineSubtitles(OpenSubtitles(BuildConfig.OPENSUBTITLES_KEY), SubSource(BuildConfig.SUBSOURCE_KEY)).search("Train to Busan 2016", listOf("en"), null, "Train.to.Busan.2016.1080p.BluRay.mkv", length)
+        Log.i("PlaybackTest", "ranked in ${SystemClock.elapsedRealtime() - from} ms: " + r.list.take(12).joinToString(" | ") { "${it.name} left=${it.left} dl=${it.downloads}" })
+        assertTrue("${r.list.take(3)}", r.list[0].fits(length) == true)
+        val known = r.list.takeWhile { it.fits(length) == true }.map { it.left!! / 2000 }
+        assertEquals(known.sorted(), known)
+    }
+
     @Test fun subSourceTakesOver() {
         val refusing = OpenSubtitles("not-a-key"); val both = OnlineSubtitles(refusing, SubSource(BuildConfig.SUBSOURCE_KEY))
         try {

@@ -14,9 +14,21 @@ import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-data class FoundSub(val fileId: Long, val name: String, val language: String, val downloads: Int, val exact: Boolean, val wanted: Wanted? = null) {
+data class FoundSub(val fileId: Long, val name: String, val language: String, val downloads: Int, val exact: Boolean, val wanted: Wanted? = null,
+    /** Milliseconds of video after the last line, when that is known. Negative when the subtitle runs longer than the video. */
+    val left: Long? = null,
+    /** Split over several discs, for foreign parts only, or translated by a machine. */
+    val poor: Boolean = false) {
     /** Both services count from 1, so the sign keeps them apart. */
     val id get() = if (wanted != null) -fileId else fileId
+
+    /** Films end with some minutes of credits. Null when it can't be told. */
+    fun fits(length: Long): Boolean? = when {
+        left == null || length <= 0 -> null
+        left < -5000 || left > maxOf(length / 4, 120_000) -> false
+        left <= maxOf(length * 12 / 100, 60_000) -> true
+        else -> null
+    }
 }
 
 /** Searches and downloads from OpenSubtitles.com with the free API key this build carries. */
@@ -78,7 +90,8 @@ class OpenSubtitles(private val key: String, private val base: String = "https:/
             return (0 until data.length()).mapNotNull { i ->
                 val a = data.getJSONObject(i).optJSONObject("attributes") ?: return@mapNotNull null
                 val f = a.optJSONArray("files")?.optJSONObject(0) ?: return@mapNotNull null
-                FoundSub(f.optLong("file_id"), a.optString("release").ifEmpty { f.optString("file_name") }.ifEmpty { "Subtitle ${f.optLong("file_id")}" }, a.optString("language"), a.optInt("download_count"), a.optBoolean("moviehash_match"))
+                FoundSub(f.optLong("file_id"), a.optString("release").ifEmpty { f.optString("file_name") }.ifEmpty { "Subtitle ${f.optLong("file_id")}" }, a.optString("language"), a.optInt("download_count"), a.optBoolean("moviehash_match"),
+                    poor = a.optInt("nb_cd", 1) > 1 || a.optBoolean("foreign_parts_only") || a.optBoolean("ai_translated") || a.optBoolean("machine_translated"))
             }
         }
 

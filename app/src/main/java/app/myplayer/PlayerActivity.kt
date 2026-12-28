@@ -81,7 +81,7 @@ class PlayerActivity : ComponentActivity() {
                 LaunchedEffect(hub.current?.uri?.scheme) {
                     if (hub.current?.uri?.scheme == "vault") window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
-                LaunchedEffect(hub.videoWidth, hub.videoHeight, app.prefs.rotation, app.prefs.landscapeFlip) { requestedOrientation = orientation() }
+                LaunchedEffect(hub.videoWidth, hub.videoHeight, app.prefs.rotation, app.prefs.landscapeFlip, hub.tv == null) { requestedOrientation = orientation() }
                 androidx.activity.compose.BackHandler { leave() }
                 PlayerScreen(this)
             }
@@ -144,6 +144,8 @@ class PlayerActivity : ComponentActivity() {
     // Rotation
 
     private fun orientation(): Int {
+        // Without a picture the phone is a remote, and turns the way it's held.
+        if (hub.tv != null) return ActivityInfo.SCREEN_ORIENTATION_USER
         val land = if (app.prefs.landscapeFlip) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         return when (app.prefs.rotation) {
             1 -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR

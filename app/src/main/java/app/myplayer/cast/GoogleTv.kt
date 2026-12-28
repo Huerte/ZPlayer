@@ -55,7 +55,10 @@ class CastMessage(val source: String, val target: String, val space: String, val
  * A Chromecast, Google TV or Android TV, driven directly over the Cast protocol.
  *
  * The TV is told about [SLOTS] subtitle tracks when a video loads, all served by the phone. Each change of subtitle,
- * timing or language fills the next slot and switches to it, so the video itself never has to load again.
+ * timing or language fills a free slot and switches to it, so the video itself never has to load again.
+ *
+ * The player on the TV fetches all of them once, right when the video loads, and never asks again. So the phone lets
+ * the requests for empty slots wait and answers them when there is something to show.
  */
 class GoogleTv(
     override val name: String, private val host: String, private val port: Int, private val shelf: Shelf,
@@ -65,7 +68,14 @@ class GoogleTv(
     private val patience: Long = 180_000,
 ) : Tv {
     /** Where subtitle slots are published. Implemented by the phone's server. */
-    interface Shelf { fun put(item: Int, slot: Int, vtt: String); fun fetched(item: Int, slot: Int): Boolean }
+    interface Shelf {
+        fun put(item: Int, slot: Int, vtt: String)
+        fun fetched(item: Int, slot: Int): Boolean
+        /** The video loads anew, so every slot is empty again. */
+        fun fresh(item: Int)
+        /** A slot the TV will still show when it's filled now, or null when none is left. */
+        fun next(item: Int, slots: Int): Int?
+    }
 
     // Everything below is only touched on this thread.
     private val io = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "cast").apply { isDaemon = true } }
@@ -315,16 +325,17 @@ class GoogleTv(
         check?.cancel(false)
         slot = 0; length = 0; position = atMs / 1000.0; positionAt = now(); wantPlay = play; phase = TvPhase.LOADING; ignoreBefore = 0
         loadedFrom = me
-        val subs = active
+        val subs = active.takeIf { !i.live }
         given = subs
-        if (subs != null) { slot++; shelf.put(i.id, slot, vtt(subs)) }
+        shelf.fresh(i.id)
+        if (subs != null) { slot = 1; shelf.put(i.id, slot, vtt(subs)) }
         val url = i.url(me)
         loadedUrl = url
         sent += url
         val m = JSONObject().put("contentId", url).put("contentUrl", url).put("contentType", i.mime).put("streamType", if (i.live) "LIVE" else "BUFFERED")
             .put("metadata", JSONObject().put("metadataType", 0).put("title", i.title))
             .put("textTrackStyle", look(subs?.style))
-            .put("tracks", JSONArray().apply { for (n in 1..SLOTS) put(JSONObject().put("trackId", n).put("type", "TEXT").put("subtype", "SUBTITLES").put("trackContentId", i.subtitleUrl(me, n)).put("trackContentType", "text/vtt").put("name", "Subtitle").put("language", "en")) })
+            .put("tracks", JSONArray().apply { if (!i.live) for (n in 1..SLOTS) put(JSONObject().put("trackId", n).put("type", "TEXT").put("subtype", "SUBTITLES").put("trackContentId", i.subtitleUrl(me, n)).put("trackContentType", "text/vtt").put("name", "Subtitle").put("language", "en")) })
         loadRequest = ask(transport ?: throw IOException("Not connected"), MEDIA, JSONObject().put("type", "LOAD").put("media", m).put("autoplay", play).put("activeTrackIds", JSONArray().apply { if (subs != null) put(slot) }).apply { if (atMs > 0 && !i.live) put("currentTime", atMs / 1000.0) })
         if (speed != 1f) waiting["rate"] = { sendRate() }
         val mine = loadRequest
@@ -348,14 +359,14 @@ class GoogleTv(
 
     private fun showSubtitles() {
         val i = item ?: return
-        if (media == 0) return // the next load brings them along
+        if (media == 0 || i.live) return // the next load brings them along
         val s = active
         if (s == null) { command("EDIT_TRACKS_INFO") { put("activeTrackIds", JSONArray()) }; return }
         // A change of looks alone needs no new text.
         val has = given
         if (slot > 0 && has != null && has.lines === s.lines && has.delayMs == s.delayMs) { command("EDIT_TRACKS_INFO") { put("activeTrackIds", JSONArray().put(slot)).put("textTrackStyle", look(s.style)) }; return }
-        if (slot >= SLOTS) { loadNow(spot(), wantPlay); return }
-        val mine = ++slot
+        val mine = shelf.next(i.id, SLOTS) ?: return loadNow(spot(), wantPlay)
+        slot = mine
         given = s
         shelf.put(i.id, mine, vtt(s))
         command("EDIT_TRACKS_INFO") { put("activeTrackIds", JSONArray().put(mine)).put("textTrackStyle", look(s.style)) }

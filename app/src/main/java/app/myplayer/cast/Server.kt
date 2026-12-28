@@ -32,34 +32,66 @@ class Server(private val context: Context, private val vault: Vault) : GoogleTv.
     private val key = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
     private val socket = ServerSocket(0, 50)
     private val port get() = socket.localPort
+    /** Subtitles have their own door: a browser opens only six connections to each, and waiting ones must not block the video. */
+    private val subtitles = ServerSocket(0, 50)
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "cast-server").apply { isDaemon = true } }
     private val open = ConcurrentHashMap.newKeySet<Socket>()
-    private class Shared(val media: Media, val mime: String) { val slots = ConcurrentHashMap<Int, ByteArray>(); val taken: MutableSet<Int> = ConcurrentHashMap.newKeySet() }
+    private class Shared(val media: Media, val mime: String, val relay: LiveRelay?) {
+        val lock = Object()
+        // Guarded by [lock]. A waiting request is known by its own token, as a slot can be asked for again after a reload.
+        val slots = HashMap<Int, ByteArray>(); val taken = HashSet<Int>(); val asked = HashSet<Int>(); val waiting = HashMap<Int, Any>()
+        var round = 0
+        /** Players for whole files fetch every subtitle once at the start. Others fetch them when chosen. */
+        val holds = "mpegurl" !in mime && "dash" !in mime
+        fun clear() = synchronized(lock) { round++; slots.clear(); taken.clear(); asked.clear(); waiting.clear(); lock.notifyAll() }
+    }
     private val shared = ConcurrentHashMap<Int, Shared>()
     private var last = 0
 
-    init { pool.execute { while (!socket.isClosed) { val s = try { socket.accept() } catch (e: IOException) { break }; open += s; pool.execute { try { serve(s) } catch (_: Exception) { } finally { open -= s; runCatching { s.close() } } } } } }
+    init { listOf(socket, subtitles).forEach { door -> pool.execute { while (!door.isClosed) { val s = try { door.accept() } catch (e: IOException) { break }; open += s; pool.execute { try { serve(s) } catch (_: Exception) { } finally { open -= s; runCatching { s.close() } } } } } } }
 
     fun share(m: Media, live: Boolean): TvItem {
         val id = ++last
         val web = m.uri.scheme == "http" || m.uri.scheme == "https"
         val mime = mime(m, live)
-        shared[id] = Shared(m, mime)
+        val relay = if (live && web) LiveRelay { url -> val (c, from) = connect(m, url, null); if (c.responseCode >= 400) { c.disconnect(); throw IOException("${c.responseCode}") }; LiveRelay.Answer(from, c.inputStream.use { it.readBytes() }, c.contentType.orEmpty()) } else null
+        shared.values.forEach { it.clear(); it.relay?.close() }
+        shared[id] = Shared(m, mime, relay)
         // The TV may still read the previous video while the next one loads.
         shared.keys.filter { it < id - 1 }.forEach { shared.remove(it) }
         return TvItem(id, mime, if (m.uri.scheme == "vault") "Private video" else m.title, live,
             { h -> if (web) proxied(h, id, m.uri.toString()) else "http://${bracket(h)}:$port/$key/$id/video" },
-            { h, slot -> "http://${bracket(h)}:$port/$key/$id/sub/$slot.vtt" })
+            { h, slot -> "http://${bracket(h)}:${subtitles.localPort}/$key/$id/sub/$slot.vtt" })
     }
 
     private fun bracket(h: String) = if (':' in h) "[${h.substringBefore('%')}]" else h
     private fun proxied(host: String, id: Int, url: String) = "http://${bracket(host)}:$port${proxyPath(id, url)}"
     private fun proxyPath(id: Int, url: String) = "/$key/$id/web/" + Base64.encodeToString(url.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING) + if (".m3u8" in url.lowercase()) ".m3u8" else ""
 
-    override fun put(item: Int, slot: Int, vtt: String) { shared[item]?.run { taken -= slot; slots[slot] = vtt.toByteArray() } }
-    override fun fetched(item: Int, slot: Int) = shared[item]?.taken?.contains(slot) == true
+    override fun put(item: Int, slot: Int, vtt: String) { shared[item]?.run { synchronized(lock) { taken -= slot; slots[slot] = vtt.toByteArray(); lock.notifyAll() } } }
+    override fun fetched(item: Int, slot: Int) = shared[item]?.run { synchronized(lock) { slot in taken } } == true
+    override fun fresh(item: Int) { shared[item]?.clear() }
+    override fun next(item: Int, slots: Int): Int? = shared[item]?.run { synchronized(lock) {
+        val free = (1..slots).filter { it !in this.slots }
+        if (!holds) free.firstOrNull() else free.firstOrNull { it in waiting } ?: free.firstOrNull { it !in asked }
+    } }
 
-    override fun close() { runCatching { socket.close() }; open.forEach { s -> runCatching { s.close() } }; pool.shutdownNow() }
+    /** The text of a slot. Until there is one, the TV is left waiting for the answer, so it arrives the moment it's chosen. */
+    private fun text(share: Shared, slot: Int, s: Socket, input: BufferedInputStream): ByteArray? {
+        val mine = Any()
+        val round = synchronized(share.lock) { share.asked += slot; share.slots[slot]?.let { return it }; if (!share.holds) return EMPTY; share.waiting[slot] = mine; share.round }
+        try {
+            while (true) {
+                synchronized(share.lock) { if (share.round != round) return null; share.slots[slot]?.let { return it }; share.lock.wait(1000); if (share.round != round) return null; share.slots[slot]?.let { return it } }
+                // Nothing is expected here, so an end of the stream means the TV hung up.
+                s.soTimeout = 1; input.mark(1)
+                val gone = try { (input.read() < 0).also { if (!it) input.reset() } } catch (e: java.net.SocketTimeoutException) { false }
+                if (gone) return null
+            }
+        } finally { runCatching { s.soTimeout = 60_000 }; synchronized(share.lock) { if (share.waiting[slot] === mine) share.waiting.remove(slot) } }
+    }
+
+    override fun close() { runCatching { socket.close() }; runCatching { subtitles.close() }; shared.values.forEach { it.clear(); it.relay?.close() }; open.forEach { s -> runCatching { s.close() } }; pool.shutdownNow() }
 
     // Requests
 
@@ -81,12 +113,10 @@ class Server(private val context: Context, private val vault: Vault) : GoogleTv.
                 method == "OPTIONS" -> reply(out, 204, null, 0)
                 share == null || (method != "GET" && !head) -> reply(out, 404, null, 0)
                 parts[2] == "sub" -> {
-                    val slot = parts.getOrNull(3)?.substringBefore('.')?.toIntOrNull()
-                    val b = share.slots[slot]
-                    if (b != null && !head) share.taken += slot!!
-                    val body = b ?: "WEBVTT\n\n".toByteArray()
+                    val slot = parts.getOrNull(3)?.substringBefore('.')?.toIntOrNull() ?: 0
+                    val body = if (head) EMPTY else text(share, slot, s, input) ?: return
                     reply(out, 200, "text/vtt; charset=utf-8", body.size.toLong())
-                    if (!head) out.write(body)
+                    if (!head) { out.write(body); out.flush(); if (body !== EMPTY) synchronized(share.lock) { if (share.slots[slot] === body) share.taken += slot } }
                 }
                 parts[2] == "video" -> if (!file(share, headers["range"], head, out)) return
                 parts[2] == "web" && parts.size == 4 -> if (!web(share, parts[1].toInt(), parts[3].removeSuffix(".m3u8"), headers["range"], head, out)) return
@@ -152,23 +182,15 @@ class Server(private val context: Context, private val vault: Vault) : GoogleTv.
     private fun web(share: Shared, id: Int, code: String, range: String?, head: Boolean, out: OutputStream): Boolean {
         val address = runCatching { String(Base64.decode(code, Base64.URL_SAFE)) }.getOrDefault("")
         if (!address.startsWith("http://") && !address.startsWith("https://")) { reply(out, 404, null, 0); return true }
-        var url = URL(address)
-        var c: HttpURLConnection
-        var hops = 0
-        while (true) {
-            c = url.openConnection() as HttpURLConnection
-            c.connectTimeout = 15_000; c.readTimeout = 30_000
-            c.instanceFollowRedirects = false // it wouldn't follow from http to https
-            c.setRequestProperty("Accept-Encoding", "identity")
-            share.media.headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
-            if (range != null) c.setRequestProperty("Range", range)
-            val status = try { c.responseCode } catch (e: IOException) { reply(out, 502, null, 0); return true }
-            val to = c.getHeaderField("Location")
-            if (status !in 300..399 || to == null || ++hops > 8) break
-            c.disconnect()
-            url = URL(url, to)
-            if (url.protocol != "http" && url.protocol != "https") { reply(out, 502, null, 0); return true }
+        val via = { u: String -> proxyPath(id, u) }
+        val relay = share.relay
+        fun list(text: String) { val b = text.toByteArray(); reply(out, 200, "application/x-mpegurl", b.size.toLong()); if (!head) out.write(b) }
+        relay?.part(address)?.let { b ->
+            if (range == null || range.trim() == "bytes=0-") { reply(out, 200, b.type.ifEmpty { "video/mp2t" }, b.bytes.size.toLong()); if (!head) out.write(b.bytes); return true }
         }
+        relay?.list(address, via)?.let { list(it); return true }
+        val (c, url) = try { connect(share.media, address, range) } catch (e: IOException) { reply(out, 502, null, 0); return true }
+        var whole = false // read to the end, so the connection can serve the next request
         try {
             val status = c.responseCode
             if (status >= 400) { reply(out, status, null, 0); return true }
@@ -179,19 +201,42 @@ class Server(private val context: Context, private val vault: Vault) : GoogleTv.
             body.reset()
             if (start == "#EXTM3U") {
                 val text = body.readBytes().decodeToString()
-                val b = rewrite(text) { proxyPath(id, URL(url, it).toString()) }.toByteArray()
-                reply(out, 200, "application/x-mpegurl", b.size.toLong())
-                if (!head) out.write(b)
+                whole = true
+                if (relay != null && HlsList.isMaster(text)) {
+                    relay.measure(text, url)
+                    list(rewrite(if (relay.speed > 0) HlsList.within(text, relay.speed * 9 / 10) else text) { via(URL(url, it).toString()) })
+                } else list(relay?.follow(address, url, text, via) ?: rewrite(text) { via(URL(url, it).toString()) })
                 return true
             }
             val length = c.contentLengthLong
             reply(out, if (status == 206) 206 else 200, type.ifEmpty { "video/mp2t" }, length, "Accept-Ranges: bytes\r\n" + (c.getHeaderField("Content-Range")?.let { "Content-Range: $it\r\n" } ?: ""))
-            if (!head) body.copyTo(out, 65536)
+            if (!head) { body.copyTo(out, 65536); whole = true }
             return length >= 0
-        } finally { c.disconnect() }
+        } finally { if (!whole) c.disconnect() }
+    }
+
+    /** Opens a web address with the channel's own headers and follows redirects. */
+    private fun connect(m: Media, address: String, range: String?): Pair<HttpURLConnection, URL> {
+        var url = URL(address)
+        var hops = 0
+        while (true) {
+            val c = url.openConnection() as HttpURLConnection
+            c.connectTimeout = 15_000; c.readTimeout = 30_000
+            c.instanceFollowRedirects = false // it wouldn't follow from http to https
+            c.setRequestProperty("Accept-Encoding", "identity")
+            m.headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+            if (range != null) c.setRequestProperty("Range", range)
+            val status = c.responseCode
+            val to = c.getHeaderField("Location")
+            if (status !in 300..399 || to == null || ++hops > 8) return c to url
+            c.disconnect()
+            url = URL(url, to)
+            if (url.protocol != "http" && url.protocol != "https") throw IOException("Bad address")
+        }
     }
 
     companion object {
+        private val EMPTY = "WEBVTT\n\n".toByteArray()
         private val URI_PART = Regex("URI=\"([^\"]+)\"")
 
         /** Points every address inside an HLS playlist through [via]. */

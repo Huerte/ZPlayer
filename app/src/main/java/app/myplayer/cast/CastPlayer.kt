@@ -3,6 +3,8 @@
 
 package app.myplayer.cast
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -29,7 +31,7 @@ class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, 
     private var running = false
     private var speed = 1f
     private var error: PlaybackException? = null
-    private var level = 0.5f
+    private var loud by androidx.compose.runtime.mutableFloatStateOf(0.5f)
     private var levelSet = 0L
     private var over = false
     val name get() = tv.name
@@ -43,7 +45,7 @@ class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, 
     override fun connected(resumed: Boolean) = main { val before = loaded; onLink(true); if (!resumed && before != null && before === loaded && error == null && phase != Player.STATE_IDLE && phase != Player.STATE_ENDED) tv.load(before, spot(), wantPlay, subs()) }
     override fun interrupted() = main { at = spot(); atTime = now(); running = false; if (phase == Player.STATE_READY) phase = Player.STATE_BUFFERING; onLink(false) }
     override fun lost(reason: String) = main { at = spot(); running = false; over = true; onLost(reason) }
-    override fun volume(level: Float) = main { if (now() - levelSet > 1500) this.level = level }
+    override fun volume(level: Float) = main { if (now() - levelSet > 1500) loud = level }
     override fun state(phase: TvPhase, positionMs: Long, durationMs: Long) = main {
         if (this.phase == Player.STATE_IDLE || loaded == null) return@main
         at = positionMs; atTime = now()
@@ -59,8 +61,8 @@ class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, 
     }
 
     fun refreshSubtitles() { if (!over) tv.subtitles(subs()) }
-    fun setLevel(v: Float) { level = v.coerceIn(0f, 1f); levelSet = now(); tv.volume(level); invalidateState() }
-    val volumeLevel get() = level
+    fun setLevel(v: Float) { if (loud <= 0f && v > 0f) tv.mute(false); loud = v.coerceIn(0f, 1f); levelSet = now(); tv.volume(loud); invalidateState() }
+    val volumeLevel get() = loud
     /** Leaves the TV. */
     fun leave() { over = true; running = false; tv.close() }
 
@@ -72,7 +74,7 @@ class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, 
         .setPlayWhenReady(wantPlay, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         .setPlayerError(if (phase == Player.STATE_IDLE) error else null)
         .setPlaybackParameters(PlaybackParameters(speed))
-        .setDeviceInfo(REMOTE).setDeviceVolume((level * STEPS).toInt()).setIsDeviceMuted(level <= 0f)
+        .setDeviceInfo(REMOTE).setDeviceVolume((loud * STEPS).toInt()).setIsDeviceMuted(loud <= 0f)
         .apply {
             item?.let { setPlaylist(listOf(MediaItemData.Builder(it.mediaId).setMediaItem(it).setMediaMetadata(it.mediaMetadata).setDurationUs(if (length > 0) length * 1000 else C.TIME_UNSET).setIsSeekable(length > 0).build())); setCurrentMediaItemIndex(0) }
             setContentPositionMs { spot() }
@@ -122,8 +124,8 @@ class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, 
     override fun handleStop(): ListenableFuture<*> { if (loaded != null && !over) tv.halt(); at = spot(); running = false; loaded = null; phase = Player.STATE_IDLE; return done() }
     override fun handleSetVolume(volume: Float): ListenableFuture<*> { tv.mute(volume <= 0f); return done() }
     override fun handleSetDeviceVolume(deviceVolume: Int, flags: Int): ListenableFuture<*> { setLevel(deviceVolume.toFloat() / STEPS); return done() }
-    override fun handleIncreaseDeviceVolume(flags: Int): ListenableFuture<*> { setLevel(level + 1f / STEPS); return done() }
-    override fun handleDecreaseDeviceVolume(flags: Int): ListenableFuture<*> { setLevel(level - 1f / STEPS); return done() }
+    override fun handleIncreaseDeviceVolume(flags: Int): ListenableFuture<*> { setLevel(loud + 1f / STEPS); return done() }
+    override fun handleDecreaseDeviceVolume(flags: Int): ListenableFuture<*> { setLevel(loud - 1f / STEPS); return done() }
     override fun handleSetDeviceMuted(muted: Boolean, flags: Int): ListenableFuture<*> { tv.mute(muted); return done() }
     override fun handleRelease(): ListenableFuture<*> { if (!over) leave(); return done() }
     private fun done() = Futures.immediateVoidFuture()

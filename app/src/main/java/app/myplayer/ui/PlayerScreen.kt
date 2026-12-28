@@ -146,6 +146,7 @@ fun PlayerScreen(a: PlayerActivity) {
     LaunchedEffect(Unit) { if (p.rememberBrightness && p.brightness >= 0) levels.setBrightness(p.brightness) }
     // With the picture on the TV there is nothing to uncover here.
     LaunchedEffect(controls, touch, hub.playing, hub.tv == null) { if (hub.tv != null) controls = true else if (controls && hub.playing) { delay(4000); controls = false } }
+    LaunchedEffect(hub.tv == null) { if (hub.tv != null) { locked = false; if (hub.loopA >= 0) hub.clearLoop() } }
     LaunchedEffect(controls, locked, panels.isEmpty()) { a.bars(controls && !locked && p.showStatus && panels.isEmpty()) }
     LaunchedEffect(hub.message) { hub.message?.let { a.app.toast(it); hub.message = null } }
     LaunchedEffect(p.subSize, p.subColor, p.subBackground, p.subBackAlpha, p.subBorder, p.subShadow, p.subBold) { hub.pushSubtitles() }
@@ -157,10 +158,10 @@ fun PlayerScreen(a: PlayerActivity) {
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView({ a.host }, Modifier.fillMaxSize()) { it.update(look.ratio, hub.videoWidth, hub.videoHeight, look.zoom, look.mirror, Looks.matrix(look.enhance, look.filter)) }
-        hub.tv?.let { OnTv(hub, it.name) }
+        if (hub.tv != null) Box(Modifier.fillMaxSize().background(Color(0xFF101312)))
         SubtitleLayer(hub, p, a.inPip, controls && !locked && panels.isEmpty() && hub.error == null)
-        if (look.night) Box(Modifier.fillMaxSize().background(Color(0x80000000)))
-        if (a.inPip) return@Box
+        if (look.night && hub.tv == null) Box(Modifier.fillMaxSize().background(Color(0x80000000)))
+        if (a.inPip) { hub.tv?.let { OnTv(hub, it.name) }; return@Box }
 
         Box(Modifier.fillMaxSize().pointerInput(locked) {
             gestures(p, hub, levels, a, { locked }, { controls = !controls; touch++ }, { hint = it }, { look.zoom = (look.zoom * it).coerceIn(0.5f, 6f); hint = Hint("zoom", text = "${(look.zoom * 100).toInt()}%") }, scope)
@@ -169,6 +170,7 @@ fun PlayerScreen(a: PlayerActivity) {
             if (hub.buffering && hub.error == null && hub.tv == null) CircularProgressIndicator(Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.primary)
             hint?.let { HintView(it) }
             label?.let { Text(it, Modifier.align(Alignment.Center), fontSize = 26.sp, style = TextStyle(shadow = Shadow(Color.Black, Offset(2f, 2f), 6f))) }
+            if (hub.error == null) hub.tv?.let { OnTv(hub, it.name) }
             hub.error?.let { ErrorPanel(a, it, Modifier.align(Alignment.Center)) }
 
             AnimatedVisibility(controls && hub.error == null && panels.isEmpty() && hint?.kind !in SWIPES, enter = fadeIn(), exit = fadeOut()) {
@@ -251,7 +253,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures
         var moved = Offset.Zero
         val hold = scope.launch {
             delay(450)
-            if (p.longPress && mode.isEmpty() && !locked() && hub.playing && !hub.isLive()) {
+            if (p.longPress && mode.isEmpty() && !locked() && hub.tv == null && hub.playing && !hub.isLive()) {
                 mode = "fast"
                 hub.setRate(p.longPressSpeed)
                 if (p.longPressVibrate) buzz(a)
@@ -263,7 +265,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures
             val fingers = e.changes.count { it.pressed }
             if (fingers == 0) break
             if (locked()) continue
-            if (fingers >= 2 && p.pinchZoom && (mode.isEmpty() || mode == "zoom")) {
+            if (fingers >= 2 && p.pinchZoom && hub.tv == null && (mode.isEmpty() || mode == "zoom")) {
                 hold.cancel(); mode = "zoom"
                 val z = e.calculateZoom()
                 if (z != 1f) onZoom(z)
@@ -279,7 +281,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures
                 mode = when {
                     edge -> "none"
                     abs(moved.x) > abs(moved.y) -> if (p.gestureSeek && hub.duration > 0) "seek" else "none"
-                    start.x < size.width / 2 -> if (p.gestureBrightness) "bright" else "none"
+                    start.x < size.width / 2 -> if (p.gestureBrightness && hub.tv == null) "bright" else "none"
                     else -> if (p.gestureVolume) "volume" else "none"
                 }
                 base = if (mode == "bright") levels.brightness() else if (mode == "volume") levels.volume() else 0f
@@ -359,6 +361,7 @@ private fun Controls(a: PlayerActivity, look: Look, camera: Boolean, touched: ()
     val p = a.app.prefs
     val shade = Color(0x99000000)
     val live = hub.isLive()
+    val casting = hub.tv != null // only what also works on the TV
     val wide = LocalConfiguration.current.screenWidthDp >= 480
     val name = hub.current?.let { if (it.live) it.name else it.name.ifEmpty { it.title } }.orEmpty()
     var drag by remember { mutableStateOf<Float?>(null) }
@@ -368,14 +371,14 @@ private fun Controls(a: PlayerActivity, look: Look, camera: Boolean, touched: ()
                 Btn(Icons.Back, "Back") { a.leave() }
                 if (wide) Text(name, Modifier.weight(1f).padding(start = 4.dp, end = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 17.sp) else Spacer(Modifier.weight(1f))
                 Btn(Icons.Cast, if (hub.tv != null) "Casting" else "Cast", tint = if (hub.tv != null || hub.connecting != null) MaterialTheme.colorScheme.primary else Color.White) { open("cast") }
-                if (hub.tv == null) Btn(Icons.Enhance, "Visual Enhancer", tint = if (look.enhance > 0) MaterialTheme.colorScheme.primary else Color.White) { open("enhance") }
+                if (!casting) Btn(Icons.Enhance, "Visual Enhancer", tint = if (look.enhance > 0) MaterialTheme.colorScheme.primary else Color.White) { open("enhance") }
                 Btn(Icons.CC, "Subtitle") { open("subtitle") }
                 Btn(Icons.Playlist, "Playing queue") { open("queue") }
                 Btn(Icons.More, "More") { open("more") }
             }
             // Upright there is no room for the title between the buttons.
             if (!wide) Text(name, Modifier.padding(horizontal = 16.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 4.dp, top = 6.dp)) {
+            if (!casting) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 4.dp, top = 6.dp)) {
                 if (expanded) {
                     Tool(Icons.Moon, "Night Mode", look.night, true) { look.night = !look.night; touched() }
                     if (!live) Tool(Icons.AB, "AB Repeat", hub.loopA >= 0, true) { hub.markLoop(); touched() }
@@ -392,7 +395,7 @@ private fun Controls(a: PlayerActivity, look: Look, camera: Boolean, touched: ()
                 Box(Modifier.size(36.dp, 40.dp).clickable(onClickLabel = if (expanded) "Fewer tools" else "More tools") { expanded = !expanded; touched() }, Alignment.Center) { Icon(Icons.Right, if (expanded) "Fewer tools" else "More tools", Modifier.size(20.dp).graphicsLayer { if (expanded) rotationZ = 180f }) }
             }
         }
-        if (camera) Btn(Icons.Camera, "Screenshot", Modifier.align(Alignment.CenterEnd).safeDrawingPadding().padding(end = 8.dp)) { a.screenshot(); touched() }
+        if (camera && !casting) Btn(Icons.Camera, "Screenshot", Modifier.align(Alignment.CenterEnd).safeDrawingPadding().padding(end = 8.dp)) { a.screenshot(); touched() }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, shade))).safeDrawingPadding().padding(top = 20.dp, bottom = 6.dp)) {
             val length = hub.duration.coerceAtLeast(1).toFloat()
             val at = drag?.toLong() ?: hub.position
@@ -406,7 +409,7 @@ private fun Controls(a: PlayerActivity, look: Look, camera: Boolean, touched: ()
                 val small = Modifier.size(42.dp)
                 val half = Modifier.weight(1f)
                 Row(half, Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    Btn(Icons.Unlock, "Lock controls", small, onClick = onLock)
+                    if (casting) Spacer(small) else Btn(Icons.Unlock, "Lock controls", small, onClick = onLock)
                     if (!live) SkipBtn(-p.seekSeconds) { hub.seekBy(-p.seekSeconds * 1000L); touched() }
                     Btn(Icons.Previous, "Previous", small, size = 32) { hub.previous(); touched() }
                     Spacer(Modifier.width(0.dp))
@@ -415,8 +418,9 @@ private fun Controls(a: PlayerActivity, look: Look, camera: Boolean, touched: ()
                 Row(half, Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     Spacer(Modifier.width(0.dp))
                     Btn(Icons.Next, "Next", small, size = 32) { hub.next(); touched() }
-                    if (!live) { SkipBtn(p.seekSeconds) { hub.seekBy(p.seekSeconds * 1000L); touched() }; if (wide) Text("Speed", Modifier.clickable { open("speed") }.padding(2.dp, 10.dp), fontSize = fixed(14), fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false) }
-                    Btn(ratioIcon(look.ratio), "Ratio", small) {
+                    if (!live) { SkipBtn(p.seekSeconds) { hub.seekBy(p.seekSeconds * 1000L); touched() }; if (wide && !casting) Text("Speed", Modifier.clickable { open("speed") }.padding(2.dp, 10.dp), fontSize = fixed(14), fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false) }
+                    if (casting) { if (live) Spacer(small) else Box(small.clip(CircleShape).clickable(onClickLabel = "Speed") { open("speed") }, Alignment.Center) { Text(speedText(hub.speed).uppercase(), fontSize = fixed(14), fontWeight = FontWeight.Medium, maxLines = 1, color = if (hub.speed != 1f) MaterialTheme.colorScheme.primary else Color.White) } }
+                    else Btn(ratioIcon(look.ratio), "Ratio", small) {
                         if (p.ratioOnTap) { look.ratio = RATIO_ORDER[(RATIO_ORDER.indexOf(look.ratio) + 1) % 4]; if (p.rememberRatio) p.ratio = look.ratio; look.zoom = 1f; say(Ratio.names[look.ratio]); touched() } else open("ratio")
                     }
                 }
@@ -480,7 +484,7 @@ private fun PanelContent(a: PlayerActivity, name: String, look: Look, levels: Le
         }
         "speed" -> Panel("Speed", back) {
             SpeedPanel(hub)
-            Line("Advanced settings", end = { Arrow() }) { open("speedmore") }
+            if (hub.tv == null) Line("Advanced settings", end = { Arrow() }) { open("speedmore") }
         }
         "speedmore" -> Panel("Advanced settings", back) {
             SwitchLine("Remember speed", "Use this speed for every video", p.rememberSpeed) { p.rememberSpeed = it }
@@ -541,6 +545,7 @@ private fun MorePanel(a: PlayerActivity, look: Look, levels: Levels, back: () ->
     val m = hub.current ?: return
     val live = hub.isLive()
     val local = m.path.isNotEmpty() && m.uri.scheme != "vault"
+    val here = hub.tv == null // the rest does nothing for a picture on the TV
     val version by db.version.collectAsState()
     val liked = if (m.live) m.uri.toString() in a.app.channels.favorites else remember(version, m.path) { local && db.isFavorite(m.path) }
     var delete by remember { mutableStateOf(false) }
@@ -549,21 +554,21 @@ private fun MorePanel(a: PlayerActivity, look: Look, levels: Levels, back: () ->
     if (delete) Ask("Delete", "Move ${m.name} to Trash?", "Delete", { delete = false; a.app.trash(listOf(m)) }, { delete = false })
     Panel("More", back) {
         Fours(listOfNotNull(
-            { Round(Icons.Music, "Audio Track") { open("audio") } },
+            if (here) ({ Round(Icons.Music, "Audio Track") { open("audio") } }) else null,
             { Round(Icons.CC, "Subtitle") { open("subtitle") } },
-            { Round(Icons.Headphones, "Background Play", p.backgroundPlay) { p.backgroundPlay = !p.backgroundPlay } },
+            if (here) ({ Round(Icons.Headphones, "Background Play", p.backgroundPlay) { p.backgroundPlay = !p.backgroundPlay } }) else null,
             { Round(Icons.Cast, "Cast", hub.tv != null) { open("cast") } },
-            { Round(Icons.PopUp, "Pop-up Play") { leave(""); a.floatWindow() } },
+            if (here) ({ Round(Icons.PopUp, "Pop-up Play") { leave(""); a.floatWindow() } }) else null,
             if (local) ({ Round(Icons.Trash, "Delete") { if (a.app.files.canWrite()) delete = true else a.app.toast("Allow access to all files in Settings first.") } }) else null,
             if (!live) ({ Round(Icons.Bookmark, "Bookmark") { open("bookmark") } }) else null,
             if (local || m.live) ({ Round(if (liked) Icons.Heart else Icons.HeartLine, "Favorites", liked) { if (m.live) a.app.channels.toggleFavorite(m.uri.toString()) else if (liked) db.removeFromPlaylist(Db.FAVORITES, listOf(m.path)) else db.addToPlaylist(Db.FAVORITES, listOf(m.path)) } }) else null,
         ))
         Rule(); Head("Play option")
         Fours(listOfNotNull(
-            if (!live) ({ Round(Icons.AB, "AB Repeat", hub.loopA >= 0) { hub.markLoop(); leave("") } }) else null,
-            { Round(Icons.Equalizer, "Equalizer", p.eqOn) { open("eq") } },
+            if (!live && here) ({ Round(Icons.AB, "AB Repeat", hub.loopA >= 0) { hub.markLoop(); leave("") } }) else null,
+            if (here) ({ Round(Icons.Equalizer, "Equalizer", p.eqOn) { open("eq") } }) else null,
             { Round(Icons.Alarm, "Timer", hub.sleepAt > 0 || hub.sleepAfterThis) { open("timer") } },
-            { Round(Icons.Enhance, "Visual Enhancer", look.enhance > 0) { open("enhance") } },
+            if (here) ({ Round(Icons.Enhance, "Visual Enhancer", look.enhance > 0) { open("enhance") } }) else null,
         ))
         Rule()
         Row(Modifier.padding(16.dp, 10.dp)) { Text("Repeat Mode", Modifier.weight(1f), fontSize = 15.sp); Text(repeatName(p.repeat), fontSize = 15.sp) }
@@ -571,6 +576,7 @@ private fun MorePanel(a: PlayerActivity, look: Look, levels: Levels, back: () ->
             REPEAT_ORDER.forEach { r -> Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(16.dp)).background(if (p.repeat == r) MaterialTheme.colorScheme.primary else Color.Transparent).clickable { p.repeat = r }, Alignment.Center) { Icon(repeatIcon(r), repeatName(r), Modifier.size(24.dp)) } }
         }
         Spacer(Modifier.height(8.dp)); Rule()
+        if (here) {
         Head("Brightness")
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Sun, null, Modifier.size(22.dp), Color(0xB3FFFFFF)); Seek(bright, 0.01f..1f, Modifier.weight(1f).padding(horizontal = 10.dp), onDone = { if (p.rememberBrightness) p.brightness = bright }) { bright = it; levels.setBrightness(it) }; Text("${(bright * 100).toInt()}", Modifier.width(30.dp), textAlign = TextAlign.End) }
         Head("Volume")
@@ -583,6 +589,7 @@ private fun MorePanel(a: PlayerActivity, look: Look, levels: Levels, back: () ->
         Rule()
         Line("Ratio", icon = Icons.Ratio, end = { Arrow() }) { open("ratio") }
         Line("Color Filter", icon = Icons.Palette, end = { Arrow() }) { open("filter") }
+        }
         if (m.uri.scheme == "content") Line("Share", icon = Icons.Share) { a.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/*").putExtra(Intent.EXTRA_STREAM, m.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)) }
         Line("Properties", icon = Icons.Info, end = { Arrow() }) { open("info") }
     }
@@ -690,7 +697,7 @@ private fun OnlinePanel(a: PlayerActivity, back: () -> Unit, open: (String) -> U
         if (search.busy || search.text.isBlank()) return
         search.busy = true; search.problem = null; search.note = null; search.found = null
         scope.launch {
-            runCatching { withContext(Dispatchers.IO) { api.search(search.text.trim(), languages, if (m.path.isNotEmpty() && m.uri.scheme != "vault") runCatching { OpenSubtitles.hash(File(m.path)) }.getOrNull() else null, if (m.uri.scheme == "vault") "" else m.name) } }
+            runCatching { withContext(Dispatchers.IO) { api.search(search.text.trim(), languages, if (m.path.isNotEmpty() && m.uri.scheme != "vault") runCatching { OpenSubtitles.hash(File(m.path)) }.getOrNull() else null, if (m.uri.scheme == "vault") "" else m.name, hub.duration) } }
                 .onSuccess { search.found = it.list; search.note = if (it.switched && it.list.isNotEmpty()) (if (why != null) "$why These are from SubSource." else "Results from SubSource") else null }.onFailure { search.problem = says(it) }
             search.busy = false
         }
@@ -700,7 +707,14 @@ private fun OnlinePanel(a: PlayerActivity, back: () -> Unit, open: (String) -> U
         search.getting = s.id
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { api.download(s) } }
-                .onSuccess { if (hub.current?.key == m.key && hub.saveDownload(s.name, s.language, it)) { search.got = search.got + s.id; a.app.toast("Subtitle downloaded") } }
+                .onSuccess {
+                    if (hub.current?.key != m.key || !hub.saveDownload(s.name, s.language, it)) return@onSuccess
+                    search.got = search.got + s.id
+                    // Only now is it known where this one ends, so the list can say so.
+                    val after = s.copy(left = s.left ?: withContext(Dispatchers.Default) { OnlineSubtitles.left(it, hub.duration) })
+                    search.found = search.found?.map { o -> if (o.id == s.id) after else o }
+                    a.app.toast(if (after.fits(hub.duration) == false) "Subtitle downloaded. It was made for another length, so the timing may be off." else "Subtitle downloaded")
+                }
                 .onFailure { if (it is Unavailable && s.wanted == null && hub.current?.key == m.key) find(it.message) else a.app.toast(says(it)) }
             search.getting = 0
         }
@@ -727,7 +741,7 @@ private fun OnlinePanel(a: PlayerActivity, back: () -> Unit, open: (String) -> U
                 Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(end = 10.dp)) {
                         Text(s.name, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(languageName(s.language) + (if (s.exact) " · Matches this file" else "") + " · ${s.downloads} downloads", Modifier.padding(top = 2.dp), fontSize = 12.sp, color = if (s.exact) MaterialTheme.colorScheme.primary else Color(0x99FFFFFF))
+                        Text(languageName(s.language) + (if (s.exact) " · Matches this file" else when (s.fits(hub.duration)) { true -> " · Fits this video's length"; false -> " · Different length"; else -> "" }) + " · ${s.downloads} downloads", Modifier.padding(top = 2.dp), fontSize = 12.sp, color = if (s.exact) MaterialTheme.colorScheme.primary else Color(0x99FFFFFF))
                     }
                     when (s.id) {
                         in search.got -> Icon(Icons.Check, "Downloaded", Modifier.padding(horizontal = 24.dp).size(22.dp), MaterialTheme.colorScheme.primary)

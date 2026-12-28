@@ -90,15 +90,22 @@ private fun ColumnScope.CastContent(a: Activity, app: App, finder: Finder, back:
     }
 }
 
-/** Fills the player while the picture is on the TV. */
+/** Fills the player while the picture is on the TV, and holds what only matters there: the TV's volume. */
 @Composable
 fun OnTv(hub: PlayerHub, name: String) {
     val a = androidx.compose.ui.platform.LocalContext.current as PlayerActivity
     val p = a.app.prefs
-    Column(Modifier.fillMaxSize().background(Color(0xFF101312)).padding(horizontal = 48.dp), Arrangement.Center, Alignment.CenterHorizontally) {
-        Icon(Icons.Cast, null, Modifier.size(54.dp), if (hub.tvLinked) MaterialTheme.colorScheme.primary else Color(0x99FFFFFF))
-        Text(if (!hub.tvLinked) "Reconnecting to $name…" else if (hub.buffering) "Loading on $name…" else "Playing on $name", Modifier.padding(top = 12.dp), color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center)
+    // Centered between the title and the bottom buttons, also when the phone lies flat.
+    Column(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 52.dp, bottom = 124.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+        Icon(Icons.Cast, null, Modifier.size(44.dp), if (hub.tvLinked) MaterialTheme.colorScheme.primary else Color(0x99FFFFFF))
+        Text(if (!hub.tvLinked) "Reconnecting to $name…" else if (hub.buffering) "Loading on $name…" else "Playing on $name", Modifier.padding(top = 10.dp), color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center)
         hub.tvNote?.let { Text(it, Modifier.padding(top = 6.dp), color = Color(0x99FFFFFF), fontSize = 13.sp, textAlign = TextAlign.Center) }
+        val tv = hub.tv ?: return@Column
+        val silent = hub.muted || tv.volumeLevel <= 0f
+        Row(Modifier.padding(top = 12.dp).widthIn(max = 320.dp), verticalAlignment = Alignment.CenterVertically) {
+            Btn(if (silent) Icons.Mute else Icons.Volume, if (silent) "Unmute TV" else "Mute TV", tint = Color.White) { if (hub.muted || tv.volumeLevel > 0f) hub.toggleMute() else tv.setLevel(0.2f) }
+            Seek(if (hub.muted) 0f else tv.volumeLevel, 0f..1f, Modifier.weight(1f).padding(horizontal = 6.dp)) { v -> if (hub.muted) hub.toggleMute(); tv.setLevel(v) }
+        }
     }
     if (p.askSleep && !sleepsSafely(a)) Ask("Keep casting while the phone sleeps?", "Battery saving can cut off the video when the screen turns off. Android will ask you to allow ZPlayer to keep running.", "Continue", { p.askSleep = false; askBattery(a) }, { p.askSleep = false }, "Not now")
 }

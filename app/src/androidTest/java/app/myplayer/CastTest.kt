@@ -137,7 +137,7 @@ class CastTest {
         assertNull(on { hub.tv }); assertTrue(on { hub.position > 0 && hub.wantsPlay })
     }
     @Test fun stubbornTvStillGetsSubtitles() {
-        clip("01_h264_aac.mp4"); cast(); tv.ignoreSubtitles = true; val at = tv.position(); on { hub.setDelays(0, 900) }
+        clip("01_h264_aac.mp4"); cast(); tv.ignoreSubtitles = true; SystemClock.sleep(2500); val at = tv.position(); on { hub.setDelays(0, 900) }
         until("falls back", 12_000) { tv.loads.size == 2 }
         assertTrue(tv.loads[1].getDouble("currentTime") >= at); on { hub.setDelays(0, 0) }
     }
