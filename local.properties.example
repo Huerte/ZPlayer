@@ -1,0 +1,14 @@
+# Copy this file to local.properties, which git ignores.
+sdk.dir=C\:\\Users\\you\\AppData\\Local\\Android\\Sdk
+
+# Online subtitles, optional. Without these keys the rest of the app still works.
+# OpenSubtitles.com is asked first. Free key: https://www.opensubtitles.com/consumers
+opensubtitles.key=
+
+# Used instead of the key above in builds you share, made with -PpublicBuild.
+# Anyone can read the keys inside an app, so don't use your personal one.
+opensubtitles.releaseKey=
+
+# SubSource takes over when OpenSubtitles.com has reached its daily limit. It goes into every build.
+# Free key: https://subsource.net, in the API tab of your account.
+subsource.key=

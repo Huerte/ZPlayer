@@ -1,0 +1,238 @@
+// ZPlayer, https://github.com/Huerte/ZPlayer
+// Copyright (C) 2026 Huerte. SPDX-License-Identifier: GPL-3.0-or-later
+
+package app.myplayer
+
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.drawable.Icon
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import android.util.Rational
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
+import app.myplayer.player.VideoHost
+import app.myplayer.ui.MyTheme
+import app.myplayer.ui.PlayerScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class PlayerActivity : ComponentActivity() {
+    val app get() = App.get(this)
+    val hub get() = app.hub
+    lateinit var host: VideoHost
+    var inPip by mutableStateOf(false)
+    private var hostEngine = false
+    private var shown = false
+
+    private val pickSubtitle = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            lifecycleScope.launch { hub.loadSubtitle(uri) }
+        }
+    }
+    private val pipButtons = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { when (i.getIntExtra("do", 0)) { 0 -> hub.previous(); 1 -> hub.toggle(); 2 -> hub.next() } }
+    }
+
+    override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(App.scaled(base))
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        newest = this
+        host = VideoHost(this)
+        hostEngine = hub.onVlc
+        host.onWindow = hub::setWindow
+        ContextCompat.registerReceiver(this, pipButtons, IntentFilter(PIP), ContextCompat.RECEIVER_NOT_EXPORTED)
+        if (savedInstanceState == null) handle(intent)
+        setContent {
+            MyTheme(if (app.prefs.theme in listOf(2, 3, 9)) 0 else app.prefs.theme) {
+                LaunchedEffect(hub.onVlc, hub.tv == null) { engineChanged() }
+                LaunchedEffect(hub.current == null) { if (hub.current == null) finish() }
+                LaunchedEffect(hub.playing, inPip, hub.videoWidth, hub.tv == null) {
+                    // The TV shows the picture while casting, so the phone may sleep.
+                    if (hub.playing && hub.tv == null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    if (canPip()) runCatching { setPictureInPictureParams(pipParams()) }
+                }
+                LaunchedEffect(hub.current?.uri?.scheme) {
+                    if (hub.current?.uri?.scheme == "vault") window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+                LaunchedEffect(hub.videoWidth, hub.videoHeight, app.prefs.rotation, app.prefs.landscapeFlip) { requestedOrientation = orientation() }
+                androidx.activity.compose.BackHandler { leave() }
+                PlayerScreen(this)
+            }
+        }
+    }
+
+    /** The volume keys turn the TV up and down while casting. */
+    override fun onKeyDown(code: Int, e: android.view.KeyEvent?): Boolean {
+        val tv = hub.tv ?: return super.onKeyDown(code, e)
+        when (code) { android.view.KeyEvent.KEYCODE_VOLUME_UP -> tv.setLevel(tv.volumeLevel + 0.04f); android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> tv.setLevel(tv.volumeLevel - 0.04f); else -> return super.onKeyDown(code, e) }
+        hub.message = "TV volume ${Math.round(tv.volumeLevel * 100)}%"
+        return true
+    }
+
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handle(intent) }
+
+    private fun handle(i: Intent) {
+        @Suppress("DEPRECATION")
+        val uri: Uri? = if (i.action == Intent.ACTION_SEND) i.getParcelableExtra(Intent.EXTRA_STREAM) else i.data
+        // Private files can only be opened from inside the app.
+        if (uri != null && uri.scheme != "vault") hub.playUri(uri, i.getStringExtra("title"))
+    }
+
+    /** Fresh views are needed whenever the other engine takes over. */
+    private fun engineChanged() {
+        if (hostEngine != hub.onVlc) { hub.detach(host); host.renew(); hostEngine = hub.onVlc }
+        if (shown) hub.attach(host)
+    }
+
+    override fun onStart() { super.onStart(); shown = true; engineChanged(); bars(false) }
+
+    override fun onStop() {
+        super.onStop()
+        shown = false
+        hub.detach(host)
+        // An older screen can close after a new one opened, and must leave its playback alone.
+        if (newest !== this) return
+        if (inPip && !isInPictureInPictureMode) { windowClosed(); return }
+        if (hub.tv == null && hub.current?.audio == false && (!app.prefs.backgroundPlay || inPip)) hub.pause()
+        hub.saveProgress()
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(pipButtons)
+        // Stays at hand in the bar under the list, paused at the same spot.
+        if (newest === this && isFinishing && hub.floating) windowClosed()
+        if (newest === this && isFinishing && hub.tv == null && hub.current?.audio == false && !app.prefs.backgroundPlay) hub.pause()
+        if (newest === this) hub.floating = false
+        if (newest === this) newest = null
+        super.onDestroy()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) bars(false) }
+
+    fun bars(show: Boolean) = WindowCompat.getInsetsController(window, window.decorView).run {
+        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (show) show(WindowInsetsCompat.Type.systemBars()) else hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    // Rotation
+
+    private fun orientation(): Int {
+        val land = if (app.prefs.landscapeFlip) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        return when (app.prefs.rotation) {
+            1 -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            2 -> land
+            3 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            else -> if (hub.videoWidth == 0) requestedOrientation else if (hub.videoWidth >= hub.videoHeight) land else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+    }
+
+    /** Turns the picture and keeps it that way for the next videos too. */
+    fun rotate() { app.prefs.rotation = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 3 else 2 }
+
+    // Floating window
+
+    fun canPip() = packageManager.hasSystemFeature("android.software.picture_in_picture")
+
+    private fun pipParams(): PictureInPictureParams {
+        fun action(code: Int, name: String, icon: Int) = RemoteAction(Icon.createWithResource(this, icon), name, name,
+            PendingIntent.getBroadcast(this, code, Intent(PIP).setPackage(packageName).putExtra("do", code), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        val b = PictureInPictureParams.Builder().setActions(listOf(
+            action(0, "Previous", android.R.drawable.ic_media_previous),
+            if (hub.playing) action(1, "Pause", android.R.drawable.ic_media_pause) else action(1, "Play", android.R.drawable.ic_media_play),
+            action(2, "Next", android.R.drawable.ic_media_next),
+        ))
+        // Android only accepts shapes between 1:2.39 and 2.39:1.
+        if (hub.videoWidth > 0 && hub.videoHeight > 0) b.setAspectRatio(Rational(((hub.videoWidth.toFloat() / hub.videoHeight).coerceIn(0.42f, 2.38f) * 1000).toInt(), 1000))
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(app.prefs.autoPip && hub.playing && hub.tv == null)
+        return b.build()
+    }
+
+    /** Back to the list. A playing video shrinks into the floating window instead of closing. */
+    fun leave() {
+        val shrink = app.prefs.keepPlaying && hub.tv == null && hub.playing && hub.current?.audio == false && canPip()
+        if (!shrink || !runCatching { enterPictureInPictureMode(pipParams()) }.getOrDefault(false)) { finish(); return }
+        // A video opened from another app goes back there.
+        if (intent.action != Intent.ACTION_VIEW && intent.action != Intent.ACTION_SEND) startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    }
+
+    /** Closed with X or dragged away: the video ends for good and leaves no bar behind. Its position is kept for next time. */
+    private fun windowClosed() {
+        inPip = false
+        if (hub.tv == null && hub.current?.audio != true) hub.stop() // a song started meanwhile plays on
+        hub.floating = false
+        if (!isFinishing) finishAndRemoveTask()
+    }
+
+    fun floatWindow() {
+        if (hub.tv != null) { app.toast("The video is on the TV."); return }
+        if (!canPip() || !runCatching { enterPictureInPictureMode(pipParams()) }.getOrDefault(false)) app.toast("The floating window isn't available. Check the app's picture-in-picture permission.")
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < 31 && app.prefs.autoPip && hub.playing && hub.tv == null && canPip()) floatWindow()
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        // Leaving the floating window while out of sight means it was closed, not opened up again.
+        if (!isInPictureInPictureMode && !shown && inPip && newest === this) { windowClosed(); return }
+        // Some phones send this just before onStop, so inPip is cleared a moment later, when we're surely back.
+        hub.floating = isInPictureInPictureMode
+        if (isInPictureInPictureMode) inPip = true else host.postDelayed({ inPip = false }, 300)
+    }
+
+    // Extras
+
+    fun chooseSubtitle() = pickSubtitle.launch(arrayOf("*/*"))
+
+    fun screenshot() {
+        if (hub.current?.uri?.scheme == "vault") { app.toast("Screenshots are off for private videos."); return }
+        if (hub.tv != null) { app.toast("The video is on the TV."); return }
+        val shot = host.capture() ?: run { app.toast("Nothing to capture yet."); return }
+        val name = "${hub.current?.title ?: "video"}_${hub.position / 1000}s.png"
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) { runCatching { save(shot, name) }.isSuccess }
+            app.toast(if (ok) "Screenshot saved to Pictures" else "Couldn't save the screenshot.")
+        }
+    }
+
+    private fun save(b: Bitmap, name: String) {
+        val v = android.content.ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ZPlayer")
+        }
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: error("No storage")
+        contentResolver.openOutputStream(uri)!!.use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private companion object { const val PIP = "app.myplayer.PIP"; private var newest: PlayerActivity? = null }
+}

@@ -1,0 +1,68 @@
+<h1 align="center">
+  <img src="docs/images/icon.png" alt="" width="56" height="56" align="absmiddle">&nbsp;ZPlayer
+</h1>
+
+<p align="center"><b>Watch videos, play music and follow the lyrics on your Android phone. No ads, no account.</b></p>
+
+<p align="center">
+  <a href="https://github.com/Huerte/ZPlayer/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Huerte/ZPlayer?color=0dac08"></a>
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Android%208%2B-blue">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
+</p>
+
+<p align="center"><img src="docs/images/hero.png" alt="ZPlayer playing a video on an Android phone" width="860"></p>
+
+<p align="center">
+  <a href="https://github.com/Huerte/ZPlayer/releases/latest/download/ZPlayer.apk"><img alt="Download for Android" src="docs/images/badge-android.svg" width="210" height="56"></a>
+  <br/><br/>
+  <a href="#install">How to install</a>
+  &nbsp;·&nbsp;
+  <a href="#build-it-yourself">Build it yourself</a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/Huerte/ZPlayer/issues">Report a problem</a>
+</p>
+
+---
+
+| | |
+|---|---|
+| **Video** | Plays most formats, with swipes for volume, brightness and skipping, plus speed, filters and an equalizer |
+| **Subtitles** | From your phone or downloaded online, with timing you can adjust while watching |
+| **Music** | A queue you can reorder, playlists, and lyrics that follow the song |
+| **Network Stream** | Public channels you can search, plus your own playlists |
+| **Cast to TV** | Change subtitles and their timing without restarting the video |
+| **Files** | Private folder, trash, history, and a list of just your movies |
+
+## Install
+
+Open [ZPlayer.apk](https://github.com/Huerte/ZPlayer/releases/latest/download/ZPlayer.apk) on your phone and allow the install if Android asks. On first start, allow access to your files so ZPlayer can find your videos.
+
+It needs Android 8 or newer on a 64-bit ARM phone, which is most phones.
+
+> [!NOTE]
+> No ads, no tracking and no account. ZPlayer goes online only for what you use: channels, lyrics, subtitle search and casting. For lyrics and subtitles, it sends the name of the song or video, and OpenSubtitles.com also gets a short fingerprint of the video, so the right subtitle is found.
+
+**Good to know**
+- Online subtitles work right away, with no account or key. They come from OpenSubtitles.com, and when its daily limit is reached, ZPlayer switches to SubSource by itself.
+- Casting was tested with a simulated TV, not yet with a real one.
+- Channels come from the public list of [iptv-org](https://github.com/iptv-org/iptv). ZPlayer hosts no video, and some channels are offline or blocked in some countries. Watch only what you have the right to watch.
+
+## Build it yourself
+
+You need JDK 17 or newer and the Android SDK.
+
+1. Copy `local.properties.example` to `local.properties` and set the SDK path.
+2. Optional: add free OpenSubtitles and SubSource keys there. Everything except online subtitle download works without them.
+3. Run `./gradlew :app:assembleRelease`. To share the app with others, add `-PpublicBuild`, which leaves your own OpenSubtitles key out. The app appears in `app/build/outputs/apk/release/`.
+
+## Credits and support
+
+Made by [Huerte](https://github.com/Huerte). If ZPlayer is useful to you, you can [buy me a coffee on Ko-fi](https://ko-fi.com/huerte).
+
+Built with [Media3](https://developer.android.com/media/media3), [libVLC](https://www.videolan.org/vlc/libvlc.html) and [Jetpack Compose](https://developer.android.com/compose). Lyrics by [LRCLIB](https://lrclib.net), subtitles by [OpenSubtitles.com](https://www.opensubtitles.com) and [SubSource](https://subsource.net). Design inspired by XPlayer; ZPlayer is not affiliated with it or InShot Inc.
+
+This is a personal, experimental, non-commercial project and is not actively maintained.
+
+## License
+
+[GPL-3.0-or-later](LICENSE), with the extra terms in [NOTICE.md](NOTICE.md). You may use, change and share ZPlayer. If you share a copy or your own version, share its source under the same license and keep the credit and link to this project.

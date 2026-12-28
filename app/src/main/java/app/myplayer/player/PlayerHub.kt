@@ -1,0 +1,767 @@
+// ZPlayer, https://github.com/Huerte/ZPlayer
+// Copyright (C) 2026 Huerte. SPDX-License-Identifier: GPL-3.0-or-later
+
+package app.myplayer.player
+
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.OpenableColumns
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
+import androidx.media3.datasource.DefaultHttpDataSource
+import app.myplayer.cast.CastPlayer
+import app.myplayer.cast.Device
+import app.myplayer.cast.Embedded
+import app.myplayer.cast.Finder
+import app.myplayer.cast.GoogleTv
+import app.myplayer.cast.Server
+import app.myplayer.cast.TvStyle
+import app.myplayer.cast.TvSubs
+import app.myplayer.data.Db
+import app.myplayer.data.Library
+import app.myplayer.data.Media
+import app.myplayer.data.Prefs
+import app.myplayer.data.Progress
+import app.myplayer.data.SubLine
+import app.myplayer.data.Subtitles
+import app.myplayer.data.Vault
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+
+object Repeat {
+    const val ORDER = 0
+    const val ALL = 1
+    const val ONE = 2
+    const val SHUFFLE = 3
+    const val STOP = 4
+    val names = listOf("Play in order", "Repeat all", "Repeat this one", "Shuffle", "Stop after this one")
+}
+
+class ExternalSub(val uri: String, val name: String, val lines: List<SubLine>) { val longest = lines.maxOfOrNull { it.end - it.start } ?: 0L }
+
+/** Owns the queue and both engines. All state is Compose state and all calls happen on the main thread. */
+class PlayerHub(private val context: Context, private val prefs: Prefs, private val db: Db, private val library: Library, private val vault: Vault, private val scope: CoroutineScope) {
+    private val session = context.getSystemService(AudioManager::class.java).generateAudioSessionId()
+    private val delays = Delays()
+    private val http = DefaultHttpDataSource.Factory()
+    private val exo by lazy { buildExo(context, delays, session, vault, http, effects.room).also { it.addListener(listener) } }
+    private var vlcOrNull: VlcPlayer? = null
+    private val vlc: VlcPlayer
+        get() = vlcOrNull ?: VlcPlayer(context, session, vault).also { v ->
+            vlcOrNull = v
+            v.addListener(listener)
+            v.onTracks = { if (onVlc && tv == null) readTracks() }
+            v.onSize = { w, h -> if (onVlc) { videoWidth = w; videoHeight = h } }
+        }
+    val effects = Effects(session, prefs)
+
+    var onVlc by mutableStateOf(false); private set
+    /** The TV, while casting. It replaces the phone's engines. */
+    var tv by mutableStateOf<CastPlayer?>(null); private set
+    val player: Player get() = tv ?: if (onVlc) vlc else exo
+
+    // Set by the service
+    var onPlayerSwapped: (Player) -> Unit = {}
+    var onItemChanged: () -> Unit = {}
+    var serviceRunning = false
+
+    // What the screens show
+    var queue by mutableStateOf<List<Media>>(emptyList()); private set
+    var index by mutableIntStateOf(-1); private set
+    val current get() = queue.getOrNull(index)
+    var playing by mutableStateOf(false); private set
+    var wantsPlay by mutableStateOf(false); private set
+    var buffering by mutableStateOf(false); private set
+    var ended by mutableStateOf(false); private set
+    var position by mutableLongStateOf(0L); private set
+    var duration by mutableLongStateOf(0L); private set
+    var videoWidth by mutableIntStateOf(0); private set
+    var videoHeight by mutableIntStateOf(0); private set
+    var error by mutableStateOf<String?>(null); private set
+    var speed by mutableStateOf(1f); private set
+    var software by mutableStateOf(false); private set
+    var audioTracks by mutableStateOf<List<Track>>(emptyList()); private set
+    var textTracks by mutableStateOf<List<Track>>(emptyList()); private set
+    var cues by mutableStateOf<List<Cue>>(emptyList()); private set
+    var external by mutableStateOf<ExternalSub?>(null); private set
+    var externalLines by mutableStateOf<List<SubLine>>(emptyList()); private set
+    var subtitlesFound by mutableStateOf<List<File>>(emptyList()); private set
+    var audioDelay by mutableLongStateOf(0L); private set
+    var subtitleDelay by mutableLongStateOf(0L); private set
+    var loopA by mutableLongStateOf(-1L); private set
+    var loopB by mutableLongStateOf(-1L); private set
+    var sleepAt by mutableLongStateOf(0L); private set
+    var sleepAfterThis by mutableStateOf(false); private set
+    var resumePrompt by mutableStateOf<Long?>(null); private set
+    var resumedFrom by mutableStateOf<Long?>(null); private set
+    var boost by mutableIntStateOf(0); private set
+    var muted by mutableStateOf(false); private set
+    /** The video sits in the floating window. */
+    var floating by mutableStateOf(false)
+    var message by mutableStateOf<String?>(null)
+
+    // Casting
+    /** Name of the TV being connected to. */
+    var connecting by mutableStateOf<String?>(null); private set
+    /** False while a dropped connection is being repaired. */
+    var tvLinked by mutableStateOf(false); private set
+    var tvNote by mutableStateOf<String?>(null)
+    private var joining: CastPlayer? = null
+    private var server: Server? = null
+    private val embedded = Embedded(dataSources(context, vault, DefaultHttpDataSource.Factory()))
+    private var reading: Job? = null
+    private var subsPush: Job? = null
+    private val wake = context.getSystemService(android.os.PowerManager::class.java).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "zplayer:cast").apply { setReferenceCounted(false) }
+    @Suppress("DEPRECATION")
+    private val wifi = (context.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "zplayer:cast").apply { setReferenceCounted(false) }
+
+    private var triedVlc = false
+    private var chosenSubtitle = false
+    private val shuffleHistory = ArrayDeque<Int>()
+    private var lastSave = 0L
+    private var ticker: Job? = null
+    private var probe: Job? = null
+
+    private val listener = object : Player.Listener {
+        override fun onEvents(p: Player, events: Player.Events) { if (p === player) sync() }
+        override fun onPlayerError(e: PlaybackException) = failed(e)
+        override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED) finished() }
+        override fun onTracksChanged(tracks: Tracks) { if (!onVlc && tv == null) { if (unsupported(tracks)) return; readTracks() } }
+        override fun onVideoSizeChanged(s: VideoSize) { if (!onVlc && tv == null && s.width > 0) { videoWidth = (s.width * s.pixelWidthHeightRatio).toInt(); videoHeight = s.height } }
+        override fun onCues(group: CueGroup) { if (!onVlc && tv == null) cues = group.cues }
+    }
+
+    /** A channel, or a link that turns out to be a broadcast. */
+    fun isLive() = current?.live == true || (!onVlc && player.isCurrentMediaItemLive)
+
+    private fun sync() {
+        playing = player.isPlaying
+        wantsPlay = player.playWhenReady
+        buffering = player.playbackState == Player.STATE_BUFFERING
+        ended = player.playbackState == Player.STATE_ENDED
+        position = player.currentPosition
+        duration = if (isLive()) 0 else player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: current?.duration ?: 0
+    }
+
+    // Queue
+
+    fun play(list: List<Media>, at: Int) {
+        saveProgress()
+        queue = list
+        shuffleHistory.clear()
+        open(at)
+    }
+
+    /** Opens a link or a file handed over by another app. */
+    fun playUri(uri: Uri, title: String? = null) {
+        if (current?.uri == uri && player.playbackState != Player.STATE_IDLE) { play(); return }
+        var name = title ?: uri.lastPathSegment?.substringAfterLast('/') ?: uri.toString()
+        var size = 0L
+        if (uri.scheme == "content") runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) { c.getString(0)?.let { name = it }; size = c.getLong(1) }
+            }
+        } else if (uri.scheme == "file") size = File(uri.path!!).length()
+        val path = if (uri.scheme == "file") uri.path!! else ""
+        play(listOf(Media(uri, path, name, size, 0, System.currentTimeMillis(), false)), 0)
+    }
+
+    fun addToQueue(items: List<Media>, next: Boolean) {
+        if (queue.isEmpty()) { play(items, 0); return }
+        val fresh = items.filter { it !in queue }
+        queue = if (next) queue.take(index + 1) + fresh + queue.drop(index + 1) else queue + fresh
+    }
+
+    fun removeFromQueue(i: Int) {
+        if (i !in queue.indices || i == index) return
+        queue = queue.filterIndexed { n, _ -> n != i }
+        if (i < index) index--
+        shuffleHistory.clear()
+    }
+
+    fun moveInQueue(from: Int, to: Int) {
+        if (from !in queue.indices || to !in queue.indices || from == to) return
+        val now = current
+        queue = queue.toMutableList().apply { add(to, removeAt(from)) }
+        index = queue.indexOf(now)
+        shuffleHistory.clear()
+    }
+
+    /** Puts the queue in order. The current item keeps playing. */
+    fun arrangeQueue(by: Comparator<Media>?) {
+        val now = current ?: return
+        queue = if (by != null) queue.sortedWith(by) else listOf(now) + (queue - now).shuffled()
+        index = queue.indexOf(now)
+        shuffleHistory.clear()
+    }
+
+    /** Drops files that were deleted or moved, stopping if one of them is playing. */
+    fun forget(items: List<Media>) {
+        val keys = items.map { it.path }.toSet()
+        if (current?.path in keys) { stop(); return }
+        val now = current ?: return
+        queue = queue.filter { it.path !in keys }
+        index = queue.indexOf(now)
+        shuffleHistory.clear()
+    }
+
+    private fun open(i: Int, from: Long? = null, onlyVlc: Boolean = false, forceSoftware: Boolean? = null, start: Boolean = true) {
+        val m = queue.getOrNull(i) ?: return
+        val newItem = i != index || from == null
+        index = i
+        error = null
+        cues = emptyList()
+        externalLines = emptyList()
+        if (newItem) {
+            triedVlc = false
+            chosenSubtitle = false
+            external = null
+            subtitlesFound = emptyList()
+            audioTracks = emptyList(); textTracks = emptyList()
+            videoWidth = 0; videoHeight = 0
+            loopA = -1; loopB = -1
+            setDelays(0, 0)
+            resumePrompt = null; resumedFrom = null
+            if (!prefs.rememberSpeed) speed = 1f else speed = prefs.speed
+        }
+        var at = from ?: 0
+        var go = start
+        if (from == null) {
+            val saved = db.progress(m.key)
+            // Songs start over; only long audio is worth resuming.
+            val worth = saved != null && !m.live && !saved.finished && saved.position > 3000 && (!m.audio || saved.duration > 600_000)
+            if (worth) when (prefs.resumeMode) {
+                0 -> { at = saved!!.position; if (at > 10_000) resumedFrom = at }
+                1 -> { at = saved!!.position; resumePrompt = at; go = false }
+            }
+        }
+        val ext = m.name.substringAfterLast('.', "").lowercase()
+        val useVlc = onlyVlc || (forceSoftware ?: prefs.softwareDecoder) || ext in VLC_ONLY || m.uri.scheme in VLC_SCHEMES
+        val onTv = tv != null
+        if (!onTv) {
+            software = forceSoftware ?: prefs.softwareDecoder
+            if (useVlc) triedVlc = true
+            swap(useVlc)
+        }
+        if (onTv) Unit else if (useVlc) { vlc.software = software; vlc.headers = m.headers }
+        else http.setDefaultRequestProperties(m.headers.filterKeys { it != "User-Agent" }).setUserAgent(m.headers["User-Agent"])
+
+        val item = MediaItem.Builder().setMediaId(m.key).setUri(m.uri).setMediaMetadata(
+            MediaMetadata.Builder().setTitle(if (m.uri.scheme == "vault") "Private video" else m.title).setArtist(m.artist.ifEmpty { null }).setAlbumTitle(m.album.ifEmpty { null }).build()
+        ).build()
+        if (!useVlc && !onTv) exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverrides()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, external != null)
+            .setPreferredAudioLanguage(prefs.audioLanguage.ifEmpty { null }).setPreferredTextLanguage(prefs.subtitleLanguage.ifEmpty { null }).build()
+        player.setMediaItem(item, at)
+        player.setPlaybackSpeed(speed)
+        player.playWhenReady = go
+        player.prepare()
+        effects.phoneReverb = onVlc
+        effects.apply()
+        position = at
+        duration = m.duration
+        startService()
+        startTicker()
+        onItemChanged()
+        if (newItem) findSubtitles(m)
+        if (onTv) lookInside(m)
+    }
+
+    private fun swap(toVlc: Boolean) {
+        if (toVlc == onVlc) return
+        player.stop()
+        player.clearMediaItems()
+        onVlc = toVlc
+        player.volume = if (muted) 0f else 1f
+        onPlayerSwapped(player)
+    }
+
+    private fun startService() {
+        // Refused only when the app is in the background, where the running service carries on.
+        if (!serviceRunning) runCatching { context.startService(Intent(context, PlaybackService::class.java)) }
+    }
+
+    // Failure handling
+
+    /** Hands files over to VLC when Media3 can open them but has no decoder for the picture or the sound. */
+    private fun unsupported(t: Tracks): Boolean {
+        if (triedVlc || t.isEmpty) return false
+        val noVideo = t.containsType(C.TRACK_TYPE_VIDEO) && !t.isTypeSupported(C.TRACK_TYPE_VIDEO)
+        val noAudio = t.containsType(C.TRACK_TYPE_AUDIO) && !t.isTypeSupported(C.TRACK_TYPE_AUDIO)
+        if (!noVideo && !noAudio) return false
+        switchToVlc(software = false)
+        return true
+    }
+
+    private fun switchToVlc(software: Boolean) {
+        val at = player.currentPosition
+        val i = index
+        // Posted, because players may not be replaced inside their own callbacks.
+        scope.launch { if (index == i && !triedVlc) open(i, from = at, onlyVlc = true, forceSoftware = software) }
+    }
+
+    private fun failed(e: PlaybackException) {
+        val m = current ?: return
+        val reason = missing(m, e)
+        tv?.let { saveProgress(); error = reason ?: if (m.live) "${it.name} can't play this channel. Try another one." else "${it.name} doesn't support this file's format. Stop casting to watch it on the phone, or try an MP4 version."; return }
+        if (reason == null && !triedVlc) { switchToVlc(software = e.errorCode in 4000..4999); return }
+        if (reason == null && onVlc && !software) { val at = position; scope.launch { open(index, from = at, onlyVlc = true, forceSoftware = true) }; return }
+        saveProgress()
+        error = reason ?: if (m.live) "This channel isn't broadcasting right now." else "This video may be damaged, or its format isn't supported."
+    }
+
+    /** A specific explanation when the file or network is the problem, so no other engine could help. */
+    private fun missing(m: Media, e: PlaybackException): String? {
+        val scheme = m.uri.scheme
+        if (m.path.isNotEmpty() && scheme != "vault" && !File(m.path).exists()) {
+            val root = app.myplayer.data.FileOps.volumeRoot(m.path)
+            return if (!root.exists()) "The storage device was removed. Reconnect it and try again." else "This file was moved or deleted."
+        }
+        if (e.cause is SecurityException || e.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION) return "This app isn't allowed to open the file."
+        return when (e.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Couldn't connect. Check your internet connection and try again."
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> if (m.live) "This channel isn't broadcasting right now, or it isn't available in your country." else "The link has expired or doesn't contain a video."
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "Can't find this video. Was it moved or deleted?"
+            else -> null
+        }
+    }
+
+    fun retry() { if (current != null) open(index, from = position, onlyVlc = onVlc, forceSoftware = software) }
+
+    @JvmName("chooseSoftware") fun setSoftware(on: Boolean) {
+        if (tv != null) { message = "The TV decodes the video itself."; return }
+        if (current == null || (on == software && on == onVlc)) return
+        saveProgress()
+        triedVlc = on
+        open(index, from = player.currentPosition, onlyVlc = on, forceSoftware = on)
+    }
+
+    // Transport
+
+    fun play() { if (ended) seekTo(0); if (error != null) retry() else player.play() }
+    fun pause() { player.pause(); saveProgress() }
+    fun toggle() = if (player.playWhenReady && !ended) pause() else play()
+    fun seekTo(ms: Long) { val to = ms.coerceIn(0, if (duration > 0) duration else Long.MAX_VALUE); position = to; player.seekTo(to); showLines() }
+    fun seekBy(ms: Long) = seekTo(player.currentPosition + ms)
+    /** Faster, less exact seeking while a finger drags. */
+    fun setRate(r: Float) = player.setPlaybackSpeed(r)
+    fun chooseSpeed(s: Float) { if (tv != null && s !in 0.5f..2f) message = "TVs only play from 0.5x to 2x."; speed = if (tv != null) s.coerceIn(0.5f, 2f) else s; prefs.speed = s; player.setPlaybackSpeed(s) }
+
+    fun answerResume(resume: Boolean) { resumePrompt = null; if (!resume) seekTo(0); player.play() }
+    fun startOver() { resumedFrom = null; seekTo(0) }
+    fun clearResumeHint() { resumedFrom = null }
+
+    fun next(auto: Boolean = false) {
+        saveProgress()
+        val n = queue.size
+        val to = when {
+            n == 0 -> return
+            prefs.repeat == Repeat.SHUFFLE && n > 1 -> {
+                shuffleHistory.addLast(index)
+                if (shuffleHistory.size >= n) shuffleHistory.clear()
+                (queue.indices - shuffleHistory.toSet() - index).random()
+            }
+            index + 1 < n -> index + 1
+            prefs.repeat == Repeat.ALL || (prefs.repeat == Repeat.SHUFFLE && auto) -> 0
+            else -> { if (!auto) message = "No next item"; return }
+        }
+        open(to)
+    }
+
+    fun previous() {
+        if (current?.audio == true && player.currentPosition > 5000) { seekTo(0); return }
+        saveProgress()
+        val to = shuffleHistory.removeLastOrNull() ?: (index - 1)
+        when {
+            to >= 0 -> open(to)
+            prefs.repeat == Repeat.ALL -> open(queue.size - 1)
+            else -> message = "No previous item"
+        }
+    }
+
+    fun jump(i: Int) { if (i != index) { saveProgress(); open(i) } }
+
+    private fun finished() {
+        saveProgress()
+        if (sleepAfterThis) { sleepAfterThis = false; player.pause(); return }
+        // Posted, because the next item can't be opened inside the engine's own callback.
+        when {
+            prefs.repeat == Repeat.ONE -> scope.launch { seekTo(0); player.play() }
+            prefs.repeat == Repeat.STOP || (!prefs.autoNext && current?.audio == false) -> Unit
+            else -> scope.launch { next(auto = true) }
+        }
+    }
+
+    fun stop() {
+        saveProgress()
+        ticker?.cancel()
+        reading?.cancel()
+        player.stop()
+        cancelCast()
+        if (tv != null) dropTv()
+        player.clearMediaItems()
+        queue = emptyList()
+        index = -1
+        error = null
+        external = null
+        sleepAt = 0
+        context.stopService(Intent(context, PlaybackService::class.java))
+    }
+
+    fun toggleMute() { muted = !muted; player.volume = if (muted) 0f else 1f }
+    @JvmName("chooseBoost") fun setBoost(percent: Int) { boost = percent; effects.setBoost(percent) }
+
+    fun markLoop() { when { loopA < 0 -> loopA = position; loopB < 0 && position > loopA + 500 -> { loopB = position; seekTo(loopA) }; else -> { loopA = -1; loopB = -1 } } }
+    fun clearLoop() { loopA = -1; loopB = -1 }
+    fun setSleep(minutes: Int) { sleepAfterThis = false; sleepAt = if (minutes > 0) SystemClock.elapsedRealtime() + minutes * 60_000L else 0 }
+    fun sleepAtEnd() { sleepAt = 0; sleepAfterThis = true }
+
+    private fun startTicker() {
+        if (ticker?.isActive == true) return
+        ticker = scope.launch {
+            while (true) {
+                delay(150)
+                if (player.isPlaying) {
+                    position = player.currentPosition
+                    if (duration <= 0) sync()
+                    if (loopB in 1..position) seekTo(loopA)
+                    showLines()
+                    if (SystemClock.elapsedRealtime() - lastSave > 5000) saveProgress()
+                }
+                if (sleepAt > 0 && SystemClock.elapsedRealtime() >= sleepAt) { sleepAt = 0; pause() }
+            }
+        }
+    }
+
+    fun saveProgress() {
+        lastSave = SystemClock.elapsedRealtime()
+        val m = current ?: return
+        if (!prefs.saveHistory || resumePrompt != null || player.playbackState == Player.STATE_IDLE) return
+        val private = m.uri.scheme == "vault"
+        val length = duration
+        val at = if (isLive()) 0 else if (ended && length > 0) length else player.currentPosition
+        val target = if (m.path.isNotEmpty() && !private) "file://${m.path}" else m.uri.toString()
+        db.saveProgress(Progress(m.key, target, if (private) "" else m.name, at, length, System.currentTimeMillis(), m.audio))
+    }
+
+    // Tracks and subtitles
+
+    private fun readTracks() {
+        if (tv != null) return
+        if (onVlc) { audioTracks = vlc.audioTracks(); textTracks = vlc.textTracks() }
+        else {
+            fun list(type: Int, word: String): List<Track> { var number = 0; return exo.currentTracks.groups.flatMapIndexed { g, group ->
+                if (group.type != type) emptyList() else (0 until group.length).map { t ->
+                    val f = group.getTrackFormat(t); number++
+                    val language = f.language?.takeIf { it != "und" }?.let { Locale.forLanguageTag(it).displayLanguage }
+                    val detail = listOfNotNull(f.label, language, if (type == C.TRACK_TYPE_AUDIO) when (f.channelCount) { 1 -> "Mono"; 2 -> "Stereo"; 6 -> "5.1 surround"; 8 -> "7.1 surround"; else -> null } else null).distinct()
+                    Track("$g:$t", (if (f.label == null && language == null) listOf("$word $number") + detail else detail).joinToString(" · "), f.language, group.isTrackSelected(t))
+                }
+            } }
+            audioTracks = list(C.TRACK_TYPE_AUDIO, "Audio")
+            textTracks = list(C.TRACK_TYPE_TEXT, "Subtitle")
+        }
+        if (tv != null) return
+        // Show embedded subtitles by default unless a file was chosen.
+        if (!chosenSubtitle && textTracks.isNotEmpty() && external == null) {
+            chosenSubtitle = true
+            if (textTracks.none { it.selected }) selectText(textTracks.first().id)
+        } else if (external != null && textTracks.any { it.selected }) disableEmbedded()
+    }
+
+    fun selectAudio(id: String) = if (tv != null) message = "The TV picks the sound track itself." else if (onVlc) vlc.selectAudio(id) else override(id, C.TRACK_TYPE_AUDIO)
+
+    fun selectText(id: String?) {
+        chosenSubtitle = true
+        reading?.cancel()
+        if (tv != null && id != null) { readInside(id); return }
+        external = null
+        externalLines = emptyList()
+        if (tv != null) { markInside(); pushSubtitles() } else if (id == null) disableEmbedded() else if (onVlc) vlc.selectText(id) else override(id, C.TRACK_TYPE_TEXT)
+        if (id == null) current?.let { db.saveSubtitle(it.key, "", 0) }
+    }
+
+    private fun disableEmbedded() {
+        if (tv != null) Unit
+        else if (onVlc) vlc.selectText(null)
+        else exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+        cues = emptyList()
+    }
+
+    private fun override(id: String, type: Int) {
+        val (g, t) = id.split(':').map { it.toInt() }
+        val group = exo.currentTracks.groups.getOrNull(g) ?: return
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().setTrackTypeDisabled(type, false)
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, t)).build()
+    }
+
+    private fun findSubtitles(m: Media) {
+        probe?.cancel()
+        probe = scope.launch {
+            val saved = db.subtitle(m.key)
+            subtitlesFound = withContext(Dispatchers.IO) { sidecars(m) }
+            when {
+                saved != null && saved.first.isEmpty() -> { chosenSubtitle = true; disableEmbedded() }
+                saved != null && loadSubtitle(Uri.parse(saved.first), quiet = true) -> setDelays(audioDelay, saved.second)
+                // Nothing chosen before, or that file is gone.
+                subtitlesFound.isNotEmpty() -> {
+                    val language = prefs.subtitleLanguage
+                    val pick = subtitlesFound.firstOrNull { language.isNotEmpty() && ".$language." in it.name.lowercase() } ?: subtitlesFound.first()
+                    loadSubtitle(Uri.fromFile(pick), quiet = true, remember = false)
+                }
+            }
+        }
+    }
+
+    /** Subtitle files that belong to this video: same name, beside it or in a Subs folder. */
+    private fun sidecars(m: Media): List<File> {
+        val downloaded = downloads(m).listFiles().orEmpty().sortedByDescending { it.lastModified() }
+        if (m.audio || m.path.isEmpty() || m.uri.scheme == "vault") return downloaded
+        val dir = File(m.path).parentFile ?: return emptyList()
+        val same = m.title.lowercase()
+        return downloaded + listOf(dir, File(dir, "Subs"), File(dir, "subs"), File(dir, "Subtitles")).distinctBy { it.path.lowercase() }
+            .flatMap { it.listFiles().orEmpty().toList() }
+            .filter { it.isFile && it.extension.lowercase() in Subtitles.extensions && it.extension != "txt" && it.name.lowercase().startsWith(same) }
+            .distinctBy { it.path }.sortedBy { it.name.length }
+    }
+
+    /** Where subtitles downloaded for this video are kept. */
+    private fun downloads(m: Media) = File(context.filesDir, "subtitles/" + java.util.UUID.nameUUIDFromBytes(m.key.toByteArray()))
+
+    suspend fun saveDownload(name: String, language: String, bytes: ByteArray): Boolean {
+        val m = current ?: return false
+        val clean = name.replace(Regex("""[\\\\/:*?"<>|\p{Cntrl}]"""), "_").take(80)
+        val file = withContext(Dispatchers.IO) { File(downloads(m).apply { mkdirs() }, "$clean.$language.srt").apply { writeBytes(bytes) } }
+        subtitlesFound = withContext(Dispatchers.IO) { sidecars(m) }
+        return loadSubtitle(Uri.fromFile(file))
+    }
+
+    suspend fun loadSubtitle(uri: Uri, quiet: Boolean = false, remember: Boolean = true): Boolean {
+        val m = current ?: return false
+        val name = if (uri.scheme == "file") File(uri.path!!).name else runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: "Subtitle"
+        val lines = withContext(Dispatchers.IO) {
+            runCatching {
+                val input = if (uri.scheme == "file") File(uri.path!!).inputStream() else context.contentResolver.openInputStream(uri)!!
+                val bytes = input.use { s ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(65536)
+                    while (true) { val n = s.read(buf); if (n < 0) break; out.write(buf, 0, n); if (out.size() > 20_000_000) error("Too large") }
+                    out.toByteArray()
+                }
+                Subtitles.parse(bytes, name, prefs.subCharset)
+            }.getOrDefault(emptyList())
+        }
+        if (current !== m) return false
+        if (lines.isEmpty()) { if (!quiet) message = "This isn't a subtitle file the player can read."; return false }
+        chosenSubtitle = true
+        reading?.cancel()
+        disableEmbedded()
+        external = ExternalSub(uri.toString(), name, lines)
+        if (tv != null) { markInside(); pushSubtitles() }
+        delaySave?.cancel()
+        if (remember) db.saveSubtitle(m.key, uri.toString(), subtitleDelay)
+        showLines()
+        return true
+    }
+
+    private fun showLines() {
+        val e = external ?: return
+        val now = Subtitles.at(e.lines, position - subtitleDelay, e.longest)
+        if (now != externalLines) externalLines = now
+    }
+
+    private var delaySave: Job? = null
+
+    /** Milliseconds. Positive values make the sound or the subtitles later. */
+    fun setDelays(audio: Long, subtitle: Long) {
+        audioDelay = audio
+        subtitleDelay = subtitle
+        delays.audioUs = audio * 1000
+        delays.subtitleUs = subtitle * 1000
+        vlcOrNull?.setDelays(audio * 1000, subtitle * 1000)
+        // Holding a button changes this many times a second, so only the last value is written.
+        val e = external; val m = current
+        if (e != null && m != null && !e.uri.startsWith(INSIDE)) { delaySave?.cancel(); delaySave = scope.launch { delay(250); db.saveSubtitle(m.key, e.uri, subtitle) } }
+        showLines()
+        pushSubtitles()
+    }
+
+    // Casting
+
+    /** The video keeps playing here until the TV is ready to take over. */
+    fun castTo(d: Device) {
+        if (joining != null) cancelCast()
+        if (tv != null) { val at = position; dropTv(); if (current != null) open(index, from = at) }
+        val s = runCatching { Server(context, vault) }.getOrElse { message = "Casting couldn't start. Restart the app and try again."; return }
+        val g = GoogleTv(d.name, d.host, d.port, s, Finder.route(context))
+        lateinit var p: CastPlayer
+        p = CastPlayer(g, { current?.let { s.share(it, it.live) } }, ::tvSubtitles, { linked -> if (p === joining && linked) takeOver(p, s) else if (p === tv) tvLinked = linked }) { reason ->
+            message = reason
+            if (p === joining) { cancelCast() } else if (p === tv) stopCasting()
+        }
+        joining = p
+        connecting = d.name
+        server?.takeIf { tv == null }?.close()
+        server = s
+        g.start(p)
+    }
+
+    fun cancelCast() { val p = joining ?: return; joining = null; connecting = null; p.leave(); if (tv == null) { server?.close(); server = null } }
+
+    @android.annotation.SuppressLint("WakelockTimeout")
+    private fun takeOver(p: CastPlayer, s: Server) {
+        saveProgress()
+        val at = if (current != null) player.currentPosition else 0
+        // Choosing a TV means wanting to watch, even if the video was paused.
+        val go = resumePrompt == null
+        val inside = textTracks.indexOfFirst { it.selected }.takeIf { external == null && it >= 0 }
+        val inTotal = textTracks.size
+        val language = inside?.let { textTracks[it].language }
+        joining = null
+        connecting = null
+        player.stop()
+        player.clearMediaItems()
+        // The phone must keep serving the video with its screen off.
+        runCatching { wake.acquire(); wifi.acquire() }
+        tv = p
+        server = s
+        tvLinked = true
+        wantedInside = inside?.let { Triple(it, inTotal, language) }
+        p.addListener(listener)
+        if (muted) p.volume = 0f
+        onPlayerSwapped(p)
+        cues = emptyList()
+        if (current != null) open(index, from = at, start = go)
+    }
+
+    /** Back to the phone, paused at the same spot. */
+    fun stopCasting() {
+        if (tv == null) return
+        val at = position
+        saveProgress()
+        dropTv()
+        if (current != null) open(index, from = at, start = false)
+    }
+
+    private fun dropTv() {
+        val p = tv ?: return
+        reading?.cancel()
+        subsPush?.cancel()
+        p.removeListener(listener)
+        p.leave()
+        tv = null
+        tvLinked = false
+        tvNote = null
+        // Gives the goodbye a moment to reach the TV.
+        val s = server
+        server = null
+        scope.launch { delay(500); s?.close() }
+        runCatching { if (wake.isHeld) wake.release(); if (wifi.isHeld) wifi.release() }
+        player.volume = if (muted) 0f else 1f
+        textTracks = emptyList()
+        onPlayerSwapped(player)
+    }
+
+    private fun tvSubtitles() = external?.let { TvSubs(it.lines, subtitleDelay, TvStyle(prefs.subSize / 20f, prefs.subColor, if (prefs.subBackground) prefs.subBackAlpha else 0f, prefs.subBorder > 0, prefs.subShadow, prefs.subBold)) }
+
+    /** Quick taps on the delay buttons reach the TV as one change. */
+    fun pushSubtitles() {
+        val p = tv ?: return
+        subsPush?.cancel()
+        subsPush = scope.launch { delay(350); p.refreshSubtitles() }
+    }
+
+    private var wantedInside: Triple<Int, Int, String?>? = null
+
+    /** Lists the subtitles stored in the file, which the TV can't show by itself, and warns about sound it may not play. */
+    private fun lookInside(m: Media) {
+        reading?.cancel()
+        tvNote = null
+        audioTracks = emptyList()
+        if (m.live || m.audio) return
+        reading = scope.launch {
+            val found = withContext(Dispatchers.IO) { runCatching { embedded.list(m.uri) }.getOrNull() } ?: return@launch
+            if (current !== m || tv == null) return@launch
+            textTracks = found.subs.mapIndexed { i, s -> Track("$INSIDE${s.index}", listOfNotNull(s.name, s.language?.let { Locale.forLanguageTag(it).displayLanguage }).distinct().joinToString(" · ").ifEmpty { "Subtitle ${i + 1}" }, s.language, false) }
+            markInside()
+            tvNote = when (found.audio) {
+                "audio/ac3", "audio/eac3", "audio/eac3-joc", "audio/ac4", "audio/true-hd" -> "This video has Dolby sound. If the TV stays silent, it doesn't support it."
+                "audio/vnd.dts", "audio/vnd.dts.hd", "audio/vnd.dts.uhd;profile=p2" -> "This video has DTS sound, which most TVs play without audio."
+                else -> null
+            }
+            val before = wantedInside
+            wantedInside = null
+            probe?.join()
+            if (external != null || current !== m) return@launch
+            val pick = when {
+                textTracks.isEmpty() -> { if (before != null && found.pictures) message = "The subtitles inside this video are pictures, which the TV can't show. Try Online download."; null }
+                before != null -> if (before.second == textTracks.size) textTracks[before.first] else textTracks.firstOrNull { it.language == before.third } ?: textTracks[0]
+                !chosenSubtitle -> textTracks.firstOrNull { it.language != null && it.language == prefs.subtitleLanguage } ?: textTracks[0]
+                else -> null
+            }
+            if (pick != null) { chosenSubtitle = true; readInside(pick.id) }
+        }
+    }
+
+    private fun markInside() { textTracks = textTracks.map { it.copy(selected = external?.uri == it.id) } }
+
+    private fun readInside(id: String) {
+        val m = current ?: return
+        val t = textTracks.find { it.id == id } ?: return
+        fun use(lines: List<SubLine>) {
+            if (current !== m || lines.isEmpty()) return
+            external = ExternalSub(id, t.name, lines)
+            markInside(); showLines(); pushSubtitles()
+        }
+        reading = scope.launch {
+            val job = coroutineContext[Job]!!
+            val from = position
+            val all = withContext(Dispatchers.IO) { runCatching { embedded.read(m.uri, id.removePrefix(INSIDE).toInt(), from, { !job.isActive }) { part -> scope.launch(Dispatchers.Main) { if (job.isActive) use(part) } } }.getOrDefault(emptyList()) }
+            if (all.isEmpty()) { if (current === m) message = "Couldn't read this subtitle." } else use(all)
+        }
+    }
+
+    // Views
+
+    fun attach(host: VideoHost) {
+        if (tv != null) return
+        if (onVlc) vlc.attach(host.video) else exo.setVideoTextureView(host.video)
+    }
+
+    fun detach(host: VideoHost) {
+        vlcOrNull?.detach(host.video)
+        if (!onVlc) exo.clearVideoTextureView(host.video)
+    }
+
+    fun setWindow(w: Int, h: Int) { vlcOrNull?.setWindow(w, h) }
+
+    private companion object {
+        const val INSIDE = "inside:"
+        val VLC_ONLY = setOf("wmv", "asf", "rm", "rmvb", "divx", "wtv", "mxf", "dv", "amv", "vob")
+        val VLC_SCHEMES = setOf("rtmp", "rtmps", "mms", "mmsh", "mmst", "ftp", "smb", "udp", "rtp")
+    }
+}

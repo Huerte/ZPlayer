@@ -1,0 +1,59 @@
+# Builds ZPlayer.apk and attaches it when a GitHub Release is published. The tag must look like v1.2.3.
+# A release that already has a ZPlayer.apk keeps it.
+#
+# Repository secrets it needs:
+#   SIGNING_KEY               the signing keystore, as base64. Every version needs the same one, or phones refuse the update.
+#   OPENSUBTITLES_KEY         the key for the public app
+#   SUBSOURCE_KEY
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of an existing release, for example v1.2.3
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: See whether the APK is already there
+        id: look
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::The tag must look like v1.2.3, not $TAG"; exit 1; }
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx ZPlayer.apk; then echo "build=no" >> "$GITHUB_OUTPUT"; else echo "build=yes" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v7
+        if: steps.look.outputs.build == 'yes'
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-java@v6
+        if: steps.look.outputs.build == 'yes'
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build
+        if: steps.look.outputs.build == 'yes'
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          OPENSUBTITLES_KEY: ${{ secrets.OPENSUBTITLES_KEY }}
+          SUBSOURCE_KEY: ${{ secrets.SUBSOURCE_KEY }}
+        run: |
+          [ -n "$SIGNING_KEY" ] || { echo "::error::The SIGNING_KEY secret is missing"; exit 1; }
+          mkdir -p ~/.android
+          echo "$SIGNING_KEY" | base64 -d > ~/.android/debug.keystore
+          printf 'opensubtitles.releaseKey=%s\nsubsource.key=%s\n' "$OPENSUBTITLES_KEY" "$SUBSOURCE_KEY" > local.properties
+          ./gradlew :app:testReleaseUnitTest :app:assembleRelease -PpublicBuild -PappVersion="$TAG"
+          cp app/build/outputs/apk/release/app-release.apk ZPlayer.apk
+      - name: Attach to the release
+        if: steps.look.outputs.build == 'yes'
+        run: gh release upload "$TAG" ZPlayer.apk

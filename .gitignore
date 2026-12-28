@@ -1,0 +1,12 @@
+# Build files
+.gradle/
+.kotlin/
+.idea/
+build/
+*.apk
+*.aab
+
+# Keys and local setup
+local.properties
+*.jks
+*.keystore
