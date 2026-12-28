@@ -72,15 +72,17 @@ class TourTest {
 
     @Test fun playerPanels() {
         player(); snap("p01_controls"); press("More tools"); snap("p02_tools")
-        press("Subtitle"); snap("p03_subtitle"); press("Subtitle style"); snap("p04_style"); back(); press("Current subtitle*"); snap("p05_select"); back(); press("Open file"); SystemClock.sleep(500); snap("p07_files"); see("Video's folder"); press("Close"); press("Subtitle delay*"); snap("p06_delay")
+        press("Subtitle"); snap("p03_subtitle"); press("Subtitle style"); snap("p04_style"); back(); press("Current subtitle*"); snap("p05_select"); back(); press("Open file"); SystemClock.sleep(500); snap("p07_files"); see("Video's folder"); press("Close"); press("Online download"); see("Check video length"); snap("p07b_search"); press("Back", last = true); press("Subtitle delay*"); snap("p06_delay")
         fun late() = on { app.hub.subtitleDelay }
         val from = late()
         press("Subtitles later"); assertEquals("one tap is a tenth of a second", from + 100, late()); press("Subtitles sooner"); assertEquals(from, late())
         box("Subtitles later").let { touch(it.exactCenterX(), it.exactCenterY(), it.exactCenterX(), it.exactCenterY(), hold = 2500, steps = 1) }; assertTrue("holding adds quickly: ${late() - from}", late() - from in 1500..4500)
         box("Subtitles sooner").let { touch(it.exactCenterX(), it.exactCenterY(), it.exactCenterX(), it.exactCenterY(), hold = 1500, steps = 1) }; assertTrue(late() - from < 3000)
-        box("Subtitle delay in seconds").let { shell("input tap ${it.centerX()} ${it.centerY()}") }; SystemClock.sleep(1500); snap("p06_typing"); shell("input text -1.5"); SystemClock.sleep(500); assertEquals("typed seconds count at once", -1500L, late()); touch(400f, 100f, 400f, 100f, steps = 1); SystemClock.sleep(700); see("Subtitles later"); snap("p06_typed"); press("Reset"); assertEquals(0L, late())
+        box("Subtitle delay in seconds").let { shell("input tap ${it.centerX()} ${it.centerY()}") }; SystemClock.sleep(1500); snap("p06_typing"); shell("input text -1.5"); SystemClock.sleep(500); assertEquals("typed seconds count at once", -1500L, late()); touch(400f, 100f, 400f, 100f, steps = 1); SystemClock.sleep(700); see("Subtitles later"); snap("p06_typed")
         box("Subtitle delay in seconds").let { touch(it.exactCenterX(), it.exactCenterY(), it.exactCenterX(), it.exactCenterY(), steps = 1) }; SystemClock.sleep(1200); assertTrue("typing", nodes().none { it.isCalled("Subtitles later") }); back(); SystemClock.sleep(500); see("Subtitles later")
-        type("0"); assertEquals(0L, late()); press("Close"); showControls(); press("Cast"); SystemClock.sleep(1500); snap("p08_cast"); press("Back", last = true)
+        type("0"); assertEquals(0L, late())
+        box("Subtitles later").let { touch(it.exactCenterX(), it.top - 6f, it.exactCenterX(), it.top - 6f, steps = 1) }; SystemClock.sleep(500); see("Subtitles sooner") // a near miss
+        touch(400f, 300f, 400f, 300f, steps = 1); SystemClock.sleep(700); assertTrue("closed", nodes().none { it.isCalled("Subtitles later") }); showControls(); press("Cast"); SystemClock.sleep(1500); snap("p08_cast"); press("Back", last = true)
     }
     @Test fun playerMore() {
         player(); press("More"); snap("m01_more")
@@ -294,7 +296,7 @@ class TourTest {
         val was = on { app.prefs.rotation }; on { app.prefs.rotation = 2 }
         try {
             player("Evening at the lake.mp4"); on { app.hub.pause(); app.hub.seekTo(24_000) }; SystemClock.sleep(1500); showControls(); snap("m1_player")
-            press("Subtitle"); press("Subtitle delay*"); press("Subtitles later"); press("Subtitles later"); press("Subtitles later"); SystemClock.sleep(900); snap("m2_sync"); press("Reset"); press("Close")
+            press("Subtitle"); press("Subtitle delay*"); press("Subtitles later"); press("Subtitles later"); press("Subtitles later"); SystemClock.sleep(900); snap("m2_sync"); on { app.hub.setDelays(0, 0) }; touch(400f, 300f, 400f, 300f, steps = 1); SystemClock.sleep(500)
         } finally { on { app.prefs.rotation = was } }
     }
 

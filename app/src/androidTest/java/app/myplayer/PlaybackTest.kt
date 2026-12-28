@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.myplayer.data.Subtitles
+import app.myplayer.data.Thumbs
 import app.myplayer.data.FoundSub
 import app.myplayer.data.OnlineSubtitles
 import app.myplayer.data.OpenSubtitles
@@ -107,6 +108,18 @@ class PlaybackTest {
     private fun forgetDownloads() { File(app.filesDir, "subtitles/" + java.util.UUID.nameUUIDFromBytes("s${File(dir, "01_h264_aac.mp4").length()}".toByteArray())).deleteRecursively(); File(app.cacheDir, "other.srt").delete() }
 
     /** Run last, on its own: leaves nothing of the tests inside the app. */
+    @Test fun thumbnailsAreMadeAheadAndStored() {
+        kotlinx.coroutines.runBlocking { app.library.reload() }
+        val videos = app.library.videos.value!!.distinctBy { it.key }
+        fun stored() = File(app.cacheDir, "thumbs").list()?.count { it.endsWith(".jpg") } ?: 0
+        val from = SystemClock.elapsedRealtime()
+        assertTrue("only ${stored()} of ${videos.size}", wait(180_000) { stored() >= videos.size * 8 / 10 })
+        Log.i("PlaybackTest", "thumbs: ${stored()} of ${videos.size} stored after ${SystemClock.elapsedRealtime() - from} ms")
+        val read = SystemClock.elapsedRealtime()
+        val shown = kotlinx.coroutines.runBlocking { videos.count { Thumbs.load(app, it) != null } }
+        Log.i("PlaybackTest", "thumbs: $shown loaded in ${SystemClock.elapsedRealtime() - read} ms")
+    }
+
     @Test fun zzLeavesTheAppTidy() { forgetDownloads(); File(app.getExternalFilesDir(null), "tour").deleteRecursively(); val mine = app.db.allProgress().values.filter { "/Movies/PlayerTest/" in it.uri || "/files/clips/" in it.uri }; mine.forEach { app.db.removeProgress(it.key) }; Log.i("PlaybackTest", "forgot ${mine.map { it.title }}, kept ${app.db.allProgress().values.map { it.title }}"); resume = 0; on { app.prefs.resumeMode = 0 } }
 
     @Test fun subtitleFileNextToVideoLoads() {

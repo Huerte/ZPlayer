@@ -152,7 +152,7 @@ class CastTest {
     private fun channels(asked: MutableList<String>): ServerSocket {
         val web = ServerSocket(0)
         Thread { while (true) { val s = runCatching { web.accept() }.getOrNull() ?: break; Thread { s.use { val lines = generateSequence { s.getInputStream().let { i -> val b = StringBuilder(); while (true) { val c = i.read(); if (c < 0 || c == 10) break; if (c != 13) b.append(c.toChar()) }; b.toString() }.ifEmpty { null } }.toList(); asked += lines.joinToString("|")
-            val path = lines.first().split(' ')[1]
+            val path = (lines.firstOrNull() ?: return@use).split(' ')[1] // a connection may close without asking for anything
             val (code, body, more) = when { path == "/old.m3u8" -> Triple("302 Found", "", "Location: /tv/live.m3u8\r\n"); path.endsWith(".m3u8") -> Triple("200 OK", "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:4,\nseg1.ts\n", ""); else -> Triple("200 OK", "segment!", "") }
             s.getOutputStream().write("HTTP/1.1 $code\r\nContent-Length: ${body.length}\r\nConnection: close\r\n$more\r\n$body".toByteArray()) } }.start() } }.start()
         return web

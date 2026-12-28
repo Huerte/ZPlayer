@@ -22,6 +22,7 @@ import app.myplayer.player.PlayerHub
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -43,13 +44,14 @@ class App : Application() {
     var vaultOpen by mutableStateOf(false)
     var vaultVersion by mutableStateOf(0)
     private var visible = 0
+    private var watching = 0
 
     override fun onCreate() {
         super.onCreate()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            override fun onActivityStarted(a: Activity) { visible++ }
+            override fun onActivityStarted(a: Activity) { visible++; if (a is PlayerActivity) watching++ }
             // Leaving the app closes the private folder.
-            override fun onActivityStopped(a: Activity) { if (--visible == 0 && !a.isChangingConfigurations) vaultOpen = false }
+            override fun onActivityStopped(a: Activity) { if (a is PlayerActivity) watching--; if (--visible == 0 && !a.isChangingConfigurations) vaultOpen = false }
             override fun onActivityCreated(a: Activity, b: Bundle?) = Unit
             override fun onActivityResumed(a: Activity) = Unit
             override fun onActivityPaused(a: Activity) = Unit
@@ -57,6 +59,15 @@ class App : Application() {
             override fun onActivityDestroyed(a: Activity) = Unit
         })
         scope.launch(Dispatchers.IO) { runCatching { files.purgeOldTrash() } }
+        // Thumbnails are made ahead of time, so the lists don't have to wait for them.
+        scope.launch {
+            library.loads.collectLatest {
+                val videos = library.videos.value.orEmpty()
+                if (videos.isEmpty()) return@collectLatest
+                withContext(Dispatchers.IO) { app.myplayer.data.Thumbs.prune(this@App, videos + library.music.value.orEmpty()) }
+                app.myplayer.data.Thumbs.warm(this@App, videos) { watching > 0 }
+            }
+        }
     }
 
     fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()

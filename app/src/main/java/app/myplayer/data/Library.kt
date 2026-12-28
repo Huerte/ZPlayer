@@ -8,6 +8,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.database.ContentObserver
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaScannerConnection
 import android.media.ThumbnailUtils
 import android.net.Uri
@@ -230,30 +231,66 @@ class Library(private val context: Context, private val prefs: Prefs, scope: Cor
     }
 }
 
-/** Small in-memory thumbnail cache. At most two are decoded at once to keep scrolling smooth. */
+/**
+ * Thumbnails, kept in memory and on storage so a list shows them at once. At most two are made at a time
+ * to keep scrolling smooth. Those of the private folder are never written out.
+ */
 object Thumbs {
-    private val cache = object : LruCache<String, Bitmap>(24 * 1024) { override fun sizeOf(k: String, v: Bitmap) = v.byteCount / 1024 }
+    private val cache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8 / 1024).toInt()) { override fun sizeOf(k: String, v: Bitmap) = v.byteCount / 1024 }
     private val failed = HashSet<String>()
     private val gate = Semaphore(2)
 
     fun cached(m: Media): Bitmap? = cache.get(m.key)
 
+    private fun folder(context: Context) = File(context.cacheDir, "thumbs")
+    private fun name(key: String) = Integer.toHexString(key.hashCode()) + "-" + key.length + ".jpg"
+    private fun file(context: Context, m: Media) = if (m.uri.scheme == "content" || m.uri.scheme == "file") File(folder(context), name(m.key)) else null
+    private fun broken(m: Media) = synchronized(failed) { m.key in failed }
+
     suspend fun load(context: Context, m: Media, vault: Vault? = null): Bitmap? {
         cache.get(m.key)?.let { return it }
-        if (m.key in failed) return null
-        return gate.withPermit {
-            withContext(Dispatchers.IO) {
-                val b = runCatching {
-                    when {
-                        m.uri.scheme == "vault" -> vault?.thumbnail(m)
-                        Build.VERSION.SDK_INT >= 29 && m.uri.scheme == "content" -> context.contentResolver.loadThumbnail(m.uri, Size(320, 200), null)
-                        m.audio -> null
-                        else -> @Suppress("DEPRECATION") ThumbnailUtils.createVideoThumbnail(m.path, MediaStore.Images.Thumbnails.MINI_KIND)
-                    }
-                }.getOrNull()
-                if (b != null) cache.put(m.key, b) else synchronized(failed) { failed += m.key }
-                b
-            }
+        if (broken(m)) return null
+        return withContext(Dispatchers.IO) {
+            val f = file(context, m)
+            // A stored one is read straight away, without waiting behind those still being made.
+            f?.takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }?.also { cache.put(m.key, it) }
+                ?: gate.withPermit { cache.get(m.key) ?: make(context, m, vault, f)?.also { cache.put(m.key, it) } }
         }
     }
+
+    private fun make(context: Context, m: Media, vault: Vault?, keep: File?): Bitmap? {
+        val b = runCatching {
+            when {
+                m.uri.scheme == "vault" -> vault?.thumbnail(m)
+                Build.VERSION.SDK_INT >= 29 && m.uri.scheme == "content" -> context.contentResolver.loadThumbnail(m.uri, Size(320, 200), null)
+                m.audio -> null
+                else -> @Suppress("DEPRECATION") ThumbnailUtils.createVideoThumbnail(m.path, MediaStore.Images.Thumbnails.MINI_KIND)
+            }
+        }.getOrNull()
+        if (b == null) synchronized(failed) { failed += m.key }
+        else if (keep != null) runCatching {
+            keep.parentFile!!.mkdirs()
+            val part = File.createTempFile("new", null, keep.parentFile)
+            part.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+            if (!part.renameTo(keep)) part.delete()
+        }
+        return b
+    }
+
+    /** Makes the missing ones ahead of time, newest first. It waits while [busy], so it never disturbs a video. */
+    suspend fun warm(context: Context, videos: List<Media>, busy: () -> Boolean) {
+        for (m in videos.sortedByDescending { it.date }) {
+            val f = file(context, m) ?: continue
+            while (busy()) delay(3000)
+            withContext(Dispatchers.IO) { if (!f.exists() && !broken(m)) gate.withPermit { make(context, m, null, f) } }
+        }
+    }
+
+    /** Throws away the stored ones of files that are gone. */
+    fun prune(context: Context, all: List<Media>) {
+        val keep = all.mapTo(HashSet()) { name(it.key) }
+        folder(context).listFiles()?.forEach { if (it.name !in keep) it.delete() }
+    }
+
+    fun drop(context: Context, m: Media) { cache.remove(m.key); File(folder(context), name(m.key)).delete() }
 }

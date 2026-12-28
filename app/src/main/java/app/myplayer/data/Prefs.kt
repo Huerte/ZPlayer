@@ -77,6 +77,7 @@ class Prefs(context: Context) {
     var subCharset by str("subCharset", "")
     var subFolder by str("subFolder", "")               // where the last subtitle file was opened from
     var downloadLanguages by str("downloadLanguages", "en")
+    var subCheckLength by bool("subCheckLength", false)
 
     // Library
     var folderView by bool("folderView", false) // the home page: all videos or folders

@@ -43,7 +43,7 @@ It needs Android 8 or newer on a 64-bit ARM phone, which is most phones.
 > No ads, no tracking and no account. ZPlayer goes online only for what you use: channels, lyrics, subtitle search and casting. For lyrics and subtitles, it sends the name of the song or video, and OpenSubtitles.com also gets a short fingerprint of the video, so the right subtitle is found.
 
 **Good to know**
-- Online subtitles work right away, with no account or key. They come from OpenSubtitles.com, and when its daily limit is reached, ZPlayer switches to SubSource by itself.
+- Online subtitles work right away, with no account or key. They come from OpenSubtitles.com and SubSource.
 - Casting was tested with a simulated TV, not yet with a real one.
 - Channels come from the public list of [iptv-org](https://github.com/iptv-org/iptv). ZPlayer hosts no video, and some channels are offline or blocked in some countries. Watch only what you have the right to watch.
 

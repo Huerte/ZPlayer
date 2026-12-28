@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import android.content.Context
 import android.content.Intent
@@ -170,7 +171,7 @@ fun PlayerScreen(a: PlayerActivity) {
             if (hub.buffering && hub.error == null && hub.tv == null) CircularProgressIndicator(Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.primary)
             hint?.let { HintView(it) }
             label?.let { Text(it, Modifier.align(Alignment.Center), fontSize = 26.sp, style = TextStyle(shadow = Shadow(Color.Black, Offset(2f, 2f), 6f))) }
-            if (hub.error == null) hub.tv?.let { OnTv(hub, it.name) }
+            if (hub.error == null) hub.tv?.let { OnTv(hub, it.name, delayBox) }
             hub.error?.let { ErrorPanel(a, it, Modifier.align(Alignment.Center)) }
 
             AnimatedVisibility(controls && hub.error == null && panels.isEmpty() && hint?.kind !in SWIPES, enter = fadeIn(), exit = fadeOut()) {
@@ -697,7 +698,7 @@ private fun OnlinePanel(a: PlayerActivity, back: () -> Unit, open: (String) -> U
         if (search.busy || search.text.isBlank()) return
         search.busy = true; search.problem = null; search.note = null; search.found = null
         scope.launch {
-            runCatching { withContext(Dispatchers.IO) { api.search(search.text.trim(), languages, if (m.path.isNotEmpty() && m.uri.scheme != "vault") runCatching { OpenSubtitles.hash(File(m.path)) }.getOrNull() else null, if (m.uri.scheme == "vault") "" else m.name, hub.duration) } }
+            runCatching { withContext(Dispatchers.IO) { api.search(search.text.trim(), languages, if (m.path.isNotEmpty() && m.uri.scheme != "vault") runCatching { OpenSubtitles.hash(File(m.path)) }.getOrNull() else null, if (m.uri.scheme == "vault") "" else m.name, if (p.subCheckLength) hub.duration else 0) } }
                 .onSuccess { search.found = it.list; search.note = if (it.switched && it.list.isNotEmpty()) (if (why != null) "$why These are from SubSource." else "Results from SubSource") else null }.onFailure { search.problem = says(it) }
             search.busy = false
         }
@@ -723,6 +724,7 @@ private fun OnlinePanel(a: PlayerActivity, back: () -> Unit, open: (String) -> U
         LazyColumn(Modifier.weight(1f)) {
             item {
                 Line("Language", languages.joinToString(", ") { languageName(it) }, end = { Arrow() }) { open("sublanguage") }
+                SwitchLine("Check video length", "Puts the best fit on top, but searching takes longer", p.subCheckLength) { p.subCheckLength = it; if (search.found != null) find() }
                 Head("File name")
                 Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(48.dp).background(Color(0xFF333333), RoundedCornerShape(24.dp)).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
@@ -837,38 +839,30 @@ private fun DelayStrip(hub: PlayerHub, close: () -> Unit) = Box(Modifier.fillMax
     LaunchedEffect(keys) { if (hadKeys && !keys) focus.clearFocus(); hadKeys = keys }
     BackHandler(!typing) { close() }
     LaunchedEffect(typing) { if (typing) { delay(80); field = field.copy(selection = androidx.compose.ui.text.TextRange(0, field.text.length)) } }
-    if (typing) Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitEachGesture { awaitFirstDown().consume(); focus.clearFocus() } })
+    // A tap beside the box closes it, and while typing only ends the typing.
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { if (typing) focus.clearFocus() else close() } })
     @Composable
     fun Round(icon: ImageVector, label: String, by: Int) {
         var down by remember { mutableStateOf(false) }
         val fill by androidx.compose.animation.animateColorAsState(if (down) green else Color(0x1FFFFFFF), label = "fill")
         val size by androidx.compose.animation.core.animateFloatAsState(if (down) 0.92f else 1f, label = "size")
-        Box(Modifier.size(52.dp).graphicsLayer { scaleX = size; scaleY = size }.clip(CircleShape).background(fill).hold(label, { down = it }) { set(hub.subtitleDelay + by * it) }, Alignment.Center) { Icon(icon, null, Modifier.size(24.dp), Color.White) }
+        Box(Modifier.size(40.dp).graphicsLayer { scaleX = size; scaleY = size }.clip(CircleShape).background(fill).hold(label, { down = it }) { set(hub.subtitleDelay + by * it) }, Alignment.Center) { Icon(icon, null, Modifier.size(20.dp), Color.White) }
     }
-    val shape = RoundedCornerShape(24.dp)
-    Column(Modifier.align(Alignment.CenterEnd).safeDrawingPadding().padding(end = 12.dp).width(112.dp).clip(shape).background(Brush.verticalGradient(listOf(Color(0xF02B2B2E), Color(0xF01A1A1C)))).border(1.dp, Color(0x1FFFFFFF), shape).padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (!typing) {
-            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.CC, null, Modifier.size(18.dp), Color(0xB3FFFFFF))
-                Spacer(Modifier.weight(1f))
-                Btn(Icons.Close, "Close", Modifier.size(36.dp), size = 16, onClick = close)
-            }
-            Round(Icons.Plus, "Subtitles later", 1)
-        }
-        androidx.compose.foundation.text.BasicTextField(if (typing) field else androidx.compose.ui.text.input.TextFieldValue(shown), { v ->
-            val t = v.text.replace(',', '.').replace('−', '-')
-            if (Regex("""[+-]?\d{0,4}(\.\d{0,3})?""").matches(t)) { field = v.copy(text = t); set(Math.round((t.toDoubleOrNull() ?: 0.0) * 1000)) }
-        }, Modifier.fillMaxWidth().padding(top = 8.dp).onFocusChanged {
-            // Everything is selected, so the first key replaces the old number.
-            if (it.isFocused && !typing) field = androidx.compose.ui.text.input.TextFieldValue(shown, androidx.compose.ui.text.TextRange(0, shown.length))
-            typing = it.isFocused
-        }.semantics { contentDescription = "Subtitle delay in seconds" }, textStyle = TextStyle(color = if (late == 0L) Color.White else green, fontSize = fixed(26), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center), singleLine = true, cursorBrush = androidx.compose.ui.graphics.SolidColor(green),
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Done), keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { focus.clearFocus() }))
-        Text(if (late > 0) "seconds later" else if (late < 0) "seconds sooner" else "seconds", Modifier.padding(bottom = 8.dp), color = Color(0x99FFFFFF), fontSize = fixed(11), lineHeight = fixed(14), maxLines = 1)
-        if (!typing) {
-            Round(Icons.Minus, "Subtitles sooner", -1)
-            // Dimmed while there is nothing to reset, so the card never jumps.
-            Text("Reset", Modifier.padding(top = 6.dp).clip(RoundedCornerShape(14.dp)).then(if (late != 0L) Modifier.clickable { set(0) } else Modifier.alpha(0.3f).clearAndSetSemantics {}).padding(16.dp, 6.dp), color = Color.White, fontSize = fixed(13))
+    val shape = RoundedCornerShape(26.dp)
+    // Taps on the box and just around it stay here, so a near miss doesn't close it.
+    Box(Modifier.align(Alignment.CenterEnd).safeDrawingPadding().pointerInput(Unit) { detectTapGestures { } }.padding(12.dp)) {
+        Column(Modifier.width(56.dp).clip(shape).background(Color(0xE61E1E20)).border(1.dp, Color(0x1FFFFFFF), shape).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (!typing) Round(Icons.Plus, "Subtitles later", 1)
+            androidx.compose.foundation.text.BasicTextField(if (typing) field else androidx.compose.ui.text.input.TextFieldValue(shown), { v ->
+                val t = v.text.replace(',', '.').replace('−', '-')
+                if (Regex("""[+-]?\d{0,4}(\.\d{0,3})?""").matches(t)) { field = v.copy(text = t); set(Math.round((t.toDoubleOrNull() ?: 0.0) * 1000)) }
+            }, Modifier.fillMaxWidth().padding(vertical = 6.dp).onFocusChanged {
+                // Everything is selected, so the first key replaces the old number.
+                if (it.isFocused && !typing) field = androidx.compose.ui.text.input.TextFieldValue(shown, androidx.compose.ui.text.TextRange(0, shown.length))
+                typing = it.isFocused
+            }.semantics { contentDescription = "Subtitle delay in seconds" }, textStyle = TextStyle(color = if (late == 0L) Color.White else green, fontSize = fixed(17), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center), singleLine = true, cursorBrush = androidx.compose.ui.graphics.SolidColor(green),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Done), keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { focus.clearFocus() }))
+            if (!typing) Round(Icons.Minus, "Subtitles sooner", -1)
         }
     }
 }

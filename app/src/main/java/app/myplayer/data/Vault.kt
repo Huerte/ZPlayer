@@ -154,6 +154,7 @@ class Vault(private val context: Context, private val prefs: Prefs, private val 
         return try {
             src.inputStream().use { VaultFile.encrypt(master(), it, target, VaultMeta(m.name, m.path, m.duration, System.currentTimeMillis())) { n -> onProgress(n.toFloat() / src.length()) } }
             if (!src.delete()) { target.delete(); return "Couldn't lock ${m.name}: the original can't be removed." }
+            Thumbs.drop(context, m)
             rescan(src.path)
             null
         } catch (e: Exception) { "Couldn't lock ${m.name}: ${e.message}" }

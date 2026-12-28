@@ -92,11 +92,11 @@ private fun ColumnScope.CastContent(a: Activity, app: App, finder: Finder, back:
 
 /** Fills the player while the picture is on the TV, and holds what only matters there: the TV's volume. */
 @Composable
-fun OnTv(hub: PlayerHub, name: String) {
+fun OnTv(hub: PlayerHub, name: String, beside: Boolean = false) {
     val a = androidx.compose.ui.platform.LocalContext.current as PlayerActivity
     val p = a.app.prefs
     // Centered between the title and the bottom buttons, also when the phone lies flat.
-    Column(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 52.dp, bottom = 124.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().padding(start = 40.dp, end = if (beside) 92.dp else 40.dp, top = 52.dp, bottom = 124.dp), Arrangement.Center, Alignment.CenterHorizontally) {
         Icon(Icons.Cast, null, Modifier.size(44.dp), if (hub.tvLinked) MaterialTheme.colorScheme.primary else Color(0x99FFFFFF))
         Text(if (!hub.tvLinked) "Reconnecting to $name…" else if (hub.buffering) "Loading on $name…" else "Playing on $name", Modifier.padding(top = 10.dp), color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center)
         hub.tvNote?.let { Text(it, Modifier.padding(top = 6.dp), color = Color(0x99FFFFFF), fontSize = 13.sp, textAlign = TextAlign.Center) }
