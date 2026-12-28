@@ -38,7 +38,7 @@ class TourTest {
     private fun see(s: String, ms: Long = 6000) = until("\"$s\"", ms) { nodes().firstOrNull { it.isCalled(s) } }
     private fun press(s: String, last: Boolean = false, ms: Long = 6000) {
         val begin = SystemClock.uptimeMillis()
-        val n = until("\"$s\"", ms) { if (SystemClock.uptimeMillis() - begin > 3000 && nodes().none { it.isCalled(s) }) { nodes().filter { it.isScrollable }.forEach { it.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) }; SystemClock.sleep(350) }; nodes().filter { it.isCalled(s) }.toList().let { if (last) it.lastOrNull() else it.firstOrNull() } }
+        val n = until("\"$s\"", ms) { if (SystemClock.uptimeMillis() - begin > 3000 && nodes().none { it.isCalled(s) }) { nodes().filter { it.isScrollable }.let { all -> all.firstOrNull { val b = android.graphics.Rect(); it.getBoundsInScreen(b); b.width() > b.height() * 3 && it.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD) } ?: all.lastOrNull() }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD); SystemClock.sleep(350) }; nodes().filter { it.isCalled(s) }.toList().let { if (last) it.lastOrNull() else it.firstOrNull() } }
         var c: AccessibilityNodeInfo? = n
         while (c != null && !c.isClickable) c = c.parent
         val target = c ?: n
@@ -263,8 +263,9 @@ class TourTest {
         ins.uiAutomation.serviceInfo = ins.uiAutomation.serviceInfo.apply { flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
         SystemClock.sleep(1500) // it glides to its place first
         val r = android.graphics.Rect(); until("the window") { ins.uiAutomation.windows.firstOrNull { it.isInPictureInPictureMode }?.also { it.getBoundsInScreen(r) } }
-        val d = app.resources.displayMetrics
-        shell("input swipe ${r.centerX()} ${r.centerY()} ${d.widthPixels / 2} ${d.heightPixels - 60} 1800")
+        // The app's own metrics describe the small window now, so the whole display is asked.
+        val d = android.graphics.Point().also { app.getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(0).getRealSize(it) }
+        shell("input swipe ${r.centerX()} ${r.centerY()} ${d.x / 2} ${d.y * 9 / 10} 1800")
         until("ended for good") { if (on { app.hub.current == null && !app.hub.floating }) true else null }
         SystemClock.sleep(800); snap("b02_closed"); assertTrue("no bar left", nodes().none { it.isCalled("Stop") })
     }
