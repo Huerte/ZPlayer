@@ -34,6 +34,7 @@ import app.myplayer.cast.Server
 import app.myplayer.cast.TvStyle
 import app.myplayer.cast.TvSubs
 import app.myplayer.data.Db
+import app.myplayer.data.Languages
 import app.myplayer.data.Library
 import app.myplayer.data.Media
 import app.myplayer.data.Prefs
@@ -107,6 +108,11 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     var cues by mutableStateOf<List<Cue>>(emptyList()); private set
     var external by mutableStateOf<ExternalSub?>(null); private set
     var externalLines by mutableStateOf<List<SubLine>>(emptyList()); private set
+    /** Text subtitles from inside a video that VLC plays. The app draws them itself, so they follow the chosen look. */
+    var inside by mutableStateOf<ExternalSub?>(null); private set
+    private var subtitlesOff = false
+    private var settle: Job? = null
+    private var settled = false
     var subtitlesFound by mutableStateOf<List<File>>(emptyList()); private set
     var audioDelay by mutableLongStateOf(0L); private set
     var subtitleDelay by mutableLongStateOf(0L); private set
@@ -234,7 +240,10 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         error = null
         cues = emptyList()
         externalLines = emptyList()
+        inside = null; settled = false; settle?.cancel()
         if (newItem) {
+            reading?.cancel()
+            subtitlesOff = false
             triedVlc = false
             chosenSubtitle = false
             external = null
@@ -273,7 +282,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         ).build()
         if (!useVlc && !onTv) exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverrides()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, external != null)
-            .setPreferredAudioLanguage(prefs.audioLanguage.ifEmpty { null }).setPreferredTextLanguage(prefs.subtitleLanguage.ifEmpty { null }).build()
+            .setPreferredAudioLanguages(*Languages.spellings(prefs.audioLanguage)).setPreferredTextLanguages(*Languages.spellings(prefs.subtitleLanguage)).build()
         player.setMediaItem(item, at)
         player.setPlaybackSpeed(speed)
         player.playWhenReady = go
@@ -430,6 +439,8 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         context.stopService(Intent(context, PlaybackService::class.java))
     }
 
+    /** Turning the TV up also ends mute. */
+    fun setTvLevel(v: Float) { val t = tv ?: return; if (muted && v > 0f) toggleMute(); t.setLevel(v) }
     fun toggleMute() { muted = !muted; player.volume = if (muted) 0f else 1f }
     @JvmName("chooseBoost") fun setBoost(percent: Int) { boost = percent; effects.setBoost(percent) }
 
@@ -470,7 +481,13 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
 
     private fun readTracks() {
         if (tv != null) return
-        if (onVlc) { audioTracks = vlc.audioTracks(); textTracks = vlc.textTracks() }
+        if (onVlc) {
+            audioTracks = vlc.audioTracks(); textTracks = vlc.textTracks()
+            inside?.let { i -> textTracks = textTracks.map { it.copy(selected = it.id == i.uri) } }
+            // VLC reports its tracks one by one, so the choice waits until all are there.
+            if (!settled) { settle?.cancel(); settle = scope.launch { delay(300); settled = true; chooseOnVlc() } }
+            return
+        }
         else {
             fun list(type: Int, word: String): List<Track> { var number = 0; return exo.currentTracks.groups.flatMapIndexed { g, group ->
                 if (group.type != type) emptyList() else (0 until group.length).map { t ->
@@ -491,15 +508,50 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         } else if (external != null && textTracks.any { it.selected }) disableEmbedded()
     }
 
+    /** The preferred languages, which VLC doesn't know about. */
+    private fun chooseOnVlc() {
+        if (!onVlc || tv != null) return
+        if (prefs.audioLanguage.isNotEmpty() && audioTracks.none { it.selected && Languages.same(it.language, prefs.audioLanguage) }) audioTracks.firstOrNull { Languages.same(it.language, prefs.audioLanguage) }?.let { vlc.selectAudio(it.id) }
+        if (external != null || subtitlesOff) { if (textTracks.any { it.selected }) vlc.selectText(null); return }
+        val pick = textTracks.firstOrNull { Languages.same(it.language, prefs.subtitleLanguage) } ?: textTracks.firstOrNull { it.selected } ?: textTracks.firstOrNull() ?: return
+        selectText(pick.id)
+    }
+
+    /** Reads the same subtitle from the file. Until that is done, or when it can't be, VLC shows it. */
+    private fun drawInside(id: String) {
+        val m = current ?: return
+        if (prefs.subBuiltIn || m.live || m.uri.scheme !in listOf("file", "content", "vault")) return
+        val at = textTracks.indexOfFirst { it.id == id }
+        val name = textTracks.getOrNull(at)?.name ?: return
+        val from = position
+        reading = scope.launch {
+            val job = coroutineContext[Job]!!
+            fun use(lines: List<SubLine>) {
+                if (current !== m || !onVlc || external != null || lines.isEmpty()) return
+                inside = ExternalSub(id, name, lines)
+                vlc.selectText(null); readTracks(); showLines()
+            }
+            val all = withContext(Dispatchers.IO) { runCatching {
+                val found = embedded.list(m.uri)
+                // With picture subtitles in between, the two lists don't line up.
+                if (found.pictures || found.subs.size != textTracks.size) emptyList()
+                else embedded.read(m.uri, found.subs[at].index, from, { !job.isActive }) { part -> scope.launch(Dispatchers.Main) { if (job.isActive) use(part) } }
+            }.getOrDefault(emptyList()) }
+            use(all)
+        }
+    }
+
     fun selectAudio(id: String) = if (tv != null) message = "The TV picks the sound track itself." else if (onVlc) vlc.selectAudio(id) else override(id, C.TRACK_TYPE_AUDIO)
 
     fun selectText(id: String?) {
         chosenSubtitle = true
+        subtitlesOff = id == null
         reading?.cancel()
         if (tv != null && id != null) { readInside(id); return }
         external = null
+        inside = null
         externalLines = emptyList()
-        if (tv != null) { markInside(); pushSubtitles() } else if (id == null) disableEmbedded() else if (onVlc) vlc.selectText(id) else override(id, C.TRACK_TYPE_TEXT)
+        if (tv != null) { markInside(); pushSubtitles() } else if (id == null) disableEmbedded() else if (onVlc) { vlc.selectText(id); drawInside(id) } else override(id, C.TRACK_TYPE_TEXT)
         if (id == null) current?.let { db.saveSubtitle(it.key, "", 0) }
     }
 
@@ -523,12 +575,12 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
             val saved = db.subtitle(m.key)
             subtitlesFound = withContext(Dispatchers.IO) { sidecars(m) }
             when {
-                saved != null && saved.first.isEmpty() -> { chosenSubtitle = true; disableEmbedded() }
+                saved != null && saved.first.isEmpty() -> { chosenSubtitle = true; subtitlesOff = true; disableEmbedded() }
                 saved != null && loadSubtitle(Uri.parse(saved.first), quiet = true) -> setDelays(audioDelay, saved.second)
                 // Nothing chosen before, or that file is gone.
                 subtitlesFound.isNotEmpty() -> {
                     val language = prefs.subtitleLanguage
-                    val pick = subtitlesFound.firstOrNull { language.isNotEmpty() && ".$language." in it.name.lowercase() } ?: subtitlesFound.first()
+                    val pick = subtitlesFound.firstOrNull { Languages.same(Languages.ofFile(it.name), language) } ?: subtitlesFound.first()
                     loadSubtitle(Uri.fromFile(pick), quiet = true, remember = false)
                 }
             }
@@ -579,6 +631,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         if (lines.isEmpty()) { if (!quiet) message = "This isn't a subtitle file the player can read."; return false }
         chosenSubtitle = true
         reading?.cancel()
+        inside = null
         disableEmbedded()
         external = ExternalSub(uri.toString(), name, lines)
         if (tv != null) { markInside(); pushSubtitles() }
@@ -589,7 +642,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     }
 
     private fun showLines() {
-        val e = external ?: return
+        val e = external ?: inside ?: return
         val now = Subtitles.at(e.lines, position - subtitleDelay, e.longest)
         if (now != externalLines) externalLines = now
     }
@@ -641,6 +694,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         val inside = textTracks.indexOfFirst { it.selected }.takeIf { external == null && it >= 0 }
         val inTotal = textTracks.size
         val language = inside?.let { textTracks[it].language }
+        this.inside = null; reading?.cancel()
         joining = null
         connecting = null
         player.stop()
@@ -686,7 +740,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         onPlayerSwapped(player)
     }
 
-    private fun tvSubtitles() = external?.let { TvSubs(it.lines, subtitleDelay, TvStyle(prefs.subSize / 20f, prefs.subColor, if (prefs.subBackground) prefs.subBackAlpha else 0f, prefs.subBorder > 0, prefs.subShadow, prefs.subBold)) }
+    private fun tvSubtitles() = external?.let { TvSubs(it.lines, subtitleDelay, TvStyle(prefs.subSize / 20f, prefs.subColor, if (prefs.subBackground) prefs.subBackAlpha else 0f, prefs.subBorder > 0, prefs.subShadow, prefs.subBold, prefs.subPosition)) }
 
     /** Quick taps on the delay buttons reach the TV as one change. */
     fun pushSubtitles() {
@@ -720,7 +774,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
             val pick = when {
                 textTracks.isEmpty() -> { if (before != null && found.pictures) message = "The subtitles inside this video are pictures, which the TV can't show. Try Online download."; null }
                 before != null -> if (before.second == textTracks.size) textTracks[before.first] else textTracks.firstOrNull { it.language == before.third } ?: textTracks[0]
-                !chosenSubtitle -> textTracks.firstOrNull { it.language != null && it.language == prefs.subtitleLanguage } ?: textTracks[0]
+                !chosenSubtitle -> textTracks.firstOrNull { Languages.same(it.language, prefs.subtitleLanguage) } ?: textTracks[0]
                 else -> null
             }
             if (pick != null) { chosenSubtitle = true; readInside(pick.id) }

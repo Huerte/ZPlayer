@@ -36,9 +36,24 @@ class CastTest {
     private var resume = 0
     private var repeat = 0
     private var next = true
-    @Before fun start() { known = app.db.allProgress().keys; on { resume = app.prefs.resumeMode; app.prefs.resumeMode = 2; repeat = app.prefs.repeat; app.prefs.repeat = 0; next = app.prefs.autoNext; app.prefs.autoNext = true }; tv = FakeTv(ins.context.assets.open("tv.p12")); on { hub.message = null; if (!hub.muted) hub.toggleMute() } }
+    @Before fun start() { app.db.saveSubtitle(media("01_h264_aac.mp4").key, "file:///gone", 0) // forgets a choice made by another test
+        known = app.db.allProgress().keys; on { resume = app.prefs.resumeMode; app.prefs.resumeMode = 2; repeat = app.prefs.repeat; app.prefs.repeat = 0; next = app.prefs.autoNext; app.prefs.autoNext = true }; tv = FakeTv(ins.context.assets.open("tv.p12")); on { hub.message = null; if (!hub.muted) hub.toggleMute() } }
     @After fun stop() { on { hub.stop(); if (hub.muted) hub.toggleMute() }; tv.close(); SystemClock.sleep(150); app.db.allProgress().keys.filter { it !in known }.forEach { app.db.removeProgress(it) }; on { app.prefs.resumeMode = resume; app.prefs.repeat = repeat; app.prefs.autoNext = next } }
 
+    /** The TV's volume sits with the other TV controls, one tap away. */
+    @Test fun volumeIsInTheCastPanel() {
+        val ui = ins.uiAutomation
+        fun all(n: android.view.accessibility.AccessibilityNodeInfo?): List<android.view.accessibility.AccessibilityNodeInfo> = if (n == null) emptyList() else listOf(n) + (0 until n.childCount).flatMap { all(n.getChild(it)) }
+        fun find(s: String): android.view.accessibility.AccessibilityNodeInfo? { ui.serviceInfo = ui.serviceInfo; return all(ui.rootInActiveWindow).firstOrNull { it.text?.toString() == s || it.contentDescription?.toString() == s } }
+        fun press(s: String) { until(s) { find(s) != null }; var n = find(s); while (n != null && !n.isClickable) n = n.parent; n!!.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK); SystemClock.sleep(900) }
+        fun snap(n: String) = android.os.ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand("screencap -p /data/local/tmp/tour/$n.png")).use { it.readBytes() }
+        clip("01_h264_aac.mp4"); until("local") { hub.playing }; val ask = on { app.prefs.askSleep }; on { app.prefs.askSleep = false }; val screen = ins.startActivitySync(android.content.Intent(app, PlayerActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); cast(); SystemClock.sleep(1500);
+        try {
+        snap("k01_cast"); assertNull("nothing about volume here", find("Mute TV")); press("Playing on Test TV"); snap("k02_panel")
+        on { hub.setTvLevel(0.5f) }; until("level shown") { find("50%") != null }; press("Mute TV"); until("muted") { hub.muted }; until("0%") { find("0%") != null }; press("Unmute TV"); until("loud again") { !hub.muted }
+        press("Mute TV"); until("muted again") { hub.muted }; on { screen.onKeyDown(android.view.KeyEvent.KEYCODE_VOLUME_UP, null) }; until("a volume key ends mute") { !hub.muted && hub.tv!!.volumeLevel > 0f }; snap("k03_level")
+        } finally { on { app.prefs.askSleep = ask; screen.finish() } }
+    }
     @Test fun subtitlesChangeWithoutRestart() {
         clip("01_h264_aac.mp4"); until("local") { hub.playing }; SystemClock.sleep(400); load(dir.listFiles()!!.first { it.name.endsWith(".srt") })
         on { hub.seekTo(5000) }; SystemClock.sleep(500); cast()
@@ -51,7 +66,8 @@ class CastTest {
         until("moved words") { tv.words != before && "Hello" in tv.words }
         assertEquals("fast taps count once", listOf(2), tv.active)
         assertEquals(1500, stamp(tv.words) - stamp(before))
-        val slot = tv.active
+        val at = on { app.prefs.subPosition }; on { app.prefs.subPosition = 0.5f; hub.pushSubtitles() }; until("position") { "line:-" in tv.words }; on { app.prefs.subPosition = 0.04f; hub.pushSubtitles() }; until("usual position") { "line:-" !in tv.words }; on { app.prefs.subPosition = at; hub.pushSubtitles() }
+        SystemClock.sleep(1500); val slot = tv.active
         on { app.prefs.subSize = 30f; hub.pushSubtitles() }
         until("size") { tv.style.optDouble("fontScale") == 1.5 }; assertEquals(slot, tv.active); on { app.prefs.subSize = 20f }
         on { hub.selectText(null) }; until("off") { tv.active.isEmpty() }

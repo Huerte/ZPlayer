@@ -362,9 +362,9 @@ class GoogleTv(
         if (media == 0 || i.live) return // the next load brings them along
         val s = active
         if (s == null) { command("EDIT_TRACKS_INFO") { put("activeTrackIds", JSONArray()) }; return }
-        // A change of looks alone needs no new text.
+        // A change of looks alone needs no new text. The height is part of the text.
         val has = given
-        if (slot > 0 && has != null && has.lines === s.lines && has.delayMs == s.delayMs) { command("EDIT_TRACKS_INFO") { put("activeTrackIds", JSONArray().put(slot)).put("textTrackStyle", look(s.style)) }; return }
+        if (slot > 0 && has != null && has.lines === s.lines && has.delayMs == s.delayMs && has.style.rows == s.style.rows) { command("EDIT_TRACKS_INFO") { put("activeTrackIds", JSONArray().put(slot)).put("textTrackStyle", look(s.style)) }; return }
         val mine = shelf.next(i.id, SLOTS) ?: return loadNow(spot(), wantPlay)
         slot = mine
         given = s

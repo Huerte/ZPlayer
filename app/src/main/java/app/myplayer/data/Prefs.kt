@@ -29,6 +29,8 @@ class Prefs(context: Context) {
     var layout by int("layout", 0)          // 0 list, 1 grid, 2 full title
     var sort by int("sort", 1)              // 0 name, 1 date, 2 size, 3 length
     var sortDesc by bool("sortDesc", true)
+    var listSort by int("listSort", 0)      // favorites and playlists: 0 date added, 1 name, 2 file date, 3 size, 4 length
+    var listDesc by bool("listDesc", true)
 
     // Playback
     var softwareDecoder by bool("softwareDecoder", false)

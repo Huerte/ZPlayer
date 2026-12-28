@@ -11,11 +11,14 @@ import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -75,6 +78,7 @@ private fun ColumnScope.CastContent(a: Activity, app: App, finder: Finder, back:
         if (tv != null) {
             Text(tv.name, Modifier.padding(16.dp, 6.dp, 16.dp, 2.dp), fontSize = 17.sp)
             Text(if (hub.tvLinked) "Connected" else "Reconnecting…", Modifier.padding(horizontal = 16.dp), color = if (hub.tvLinked) MaterialTheme.colorScheme.primary else quiet, fontSize = 13.sp)
+            TvVolume(hub, tv)
             GreenButton("Stop casting", Modifier.padding(16.dp)) { hub.stopCasting(); back() }
             Text(if (hub.current == null) "Tap any channel and it plays on the TV. Tap another one to switch." else "Change subtitles, their timing or their look at any time. The video on the TV keeps playing.", Modifier.padding(16.dp, 4.dp), color = quiet, fontSize = 13.sp)
         } else {
@@ -90,21 +94,28 @@ private fun ColumnScope.CastContent(a: Activity, app: App, finder: Finder, back:
     }
 }
 
-/** Fills the player while the picture is on the TV, and holds what only matters there: the TV's volume. */
+/** The TV's own volume. Swiping on the right half of the player and the volume keys do the same. */
 @Composable
-fun OnTv(hub: PlayerHub, name: String, beside: Boolean = false) {
+private fun TvVolume(hub: PlayerHub, tv: app.myplayer.cast.CastPlayer) {
+    val silent = hub.muted || tv.volumeLevel <= 0f
+    Row(Modifier.padding(start = 4.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Btn(if (silent) Icons.Mute else Icons.Volume, if (silent) "Unmute TV" else "Mute TV") { if (hub.muted || tv.volumeLevel > 0f) hub.toggleMute() else tv.setLevel(0.2f) }
+        Seek(if (hub.muted) 0f else tv.volumeLevel, 0f..1f, Modifier.weight(1f).padding(horizontal = 6.dp)) { v -> hub.setTvLevel(v) }
+        Text("${if (silent) 0 else Math.round(tv.volumeLevel * 100)}%", Modifier.width(44.dp), textAlign = TextAlign.End, fontSize = 14.sp)
+    }
+}
+
+/** Fills the player while the picture is on the TV. A tap on it opens the TV's volume and Stop casting. */
+@Composable
+fun OnTv(hub: PlayerHub, name: String, open: (() -> Unit)? = null) {
     val a = androidx.compose.ui.platform.LocalContext.current as PlayerActivity
     val p = a.app.prefs
     // Centered between the title and the bottom buttons, also when the phone lies flat.
-    Column(Modifier.fillMaxSize().padding(start = 40.dp, end = if (beside) 92.dp else 40.dp, top = 52.dp, bottom = 124.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 52.dp, bottom = 124.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+        Column(if (open != null) Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClickLabel = "TV volume and Stop casting", onClick = open).padding(24.dp, 14.dp) else Modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(Icons.Cast, null, Modifier.size(44.dp), if (hub.tvLinked) MaterialTheme.colorScheme.primary else Color(0x99FFFFFF))
         Text(if (!hub.tvLinked) "Reconnecting to $name…" else if (hub.buffering) "Loading on $name…" else "Playing on $name", Modifier.padding(top = 10.dp), color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center)
         hub.tvNote?.let { Text(it, Modifier.padding(top = 6.dp), color = Color(0x99FFFFFF), fontSize = 13.sp, textAlign = TextAlign.Center) }
-        val tv = hub.tv ?: return@Column
-        val silent = hub.muted || tv.volumeLevel <= 0f
-        Row(Modifier.padding(top = 12.dp).widthIn(max = 320.dp), verticalAlignment = Alignment.CenterVertically) {
-            Btn(if (silent) Icons.Mute else Icons.Volume, if (silent) "Unmute TV" else "Mute TV", tint = Color.White) { if (hub.muted || tv.volumeLevel > 0f) hub.toggleMute() else tv.setLevel(0.2f) }
-            Seek(if (hub.muted) 0f else tv.volumeLevel, 0f..1f, Modifier.weight(1f).padding(horizontal = 6.dp)) { v -> if (hub.muted) hub.toggleMute(); tv.setLevel(v) }
         }
     }
     if (p.askSleep && !sleepsSafely(a)) Ask("Keep casting while the phone sleeps?", "Battery saving can cut off the video when the screen turns off. Android will ask you to allow ZPlayer to keep running.", "Continue", { p.askSleep = false; askBattery(a) }, { p.askSleep = false }, "Not now")

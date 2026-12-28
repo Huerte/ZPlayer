@@ -27,11 +27,11 @@
 | | |
 |---|---|
 | **Video** | Plays most formats, with swipes for volume, brightness and skipping, plus speed, filters and an equalizer |
-| **Subtitles** | From your phone or downloaded online, with timing you can adjust while watching |
+| **Subtitles** | From your phone or downloaded online, with timing you can adjust while watching. Drag them to move them, pinch to resize |
 | **Music** | A queue you can reorder, playlists, and lyrics that follow the song |
 | **Network Stream** | Public channels you can search, plus your own playlists |
 | **Cast to TV** | Change subtitles and their timing without restarting the video |
-| **Files** | Private folder, trash, history, and a list of just your movies |
+| **Files** | Favorites with filters and search, private folder, trash, history, and a list of just your movies |
 
 ## Install
 
@@ -44,7 +44,7 @@ It needs Android 8 or newer on a 64-bit ARM phone, which is most phones.
 
 **Good to know**
 - Online subtitles work right away, with no account or key. They come from OpenSubtitles.com and SubSource.
-- Casting was tested with a simulated TV, not yet with a real one.
+- Casting works with TVs that have Chromecast or Google TV built in. It was tested on a Sharp Android TV.
 - Channels come from the public list of [iptv-org](https://github.com/iptv-org/iptv). ZPlayer hosts no video, and some channels are offline or blocked in some countries. Watch only what you have the right to watch.
 
 ## Build it yourself

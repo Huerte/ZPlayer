@@ -98,7 +98,7 @@ class Library(private val context: Context, private val prefs: Prefs, scope: Cor
         if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) return
         val have = known.mapTo(HashSet()) { it.path }
         val missed = Environment.getExternalStorageDirectory().walkTopDown().maxDepth(8)
-            .onEnter { !it.name.startsWith(".") && it.name != "Android" && !File(it, ".nomedia").exists() }
+            .onEnter { (prefs.showHidden && it.name != FileOps.TRASH && it.name != Vault.DIR || !it.name.startsWith(".")) && it.name != "Android" && (prefs.showNoMedia || !File(it, ".nomedia").exists()) }
             .filter { it.extension.lowercase() in VIDEO_EXT && it.path !in have && it.path !in asked && it.length() > 0 && !(it.extension == "ts" && it.length() < 500_000) }
             .map { it.path }.take(500).toList()
         asked += missed
@@ -131,7 +131,8 @@ class Library(private val context: Context, private val prefs: Prefs, scope: Cor
             val dur = i("duration"); val w = i("width"); val h = i("height"); val art = i("artist"); val alb = i("album")
             while (c.moveToNext()) {
                 val path = c.getString(data) ?: continue
-                val bytes = c.getLong(size)
+                // Android leaves the size of files in hidden folders empty.
+                val bytes = c.getLong(size).takeIf { it > 0 } ?: if (sure) File(path).length() else 0
                 if (bytes <= 0 || "/${FileOps.TRASH}/" in path || "/${Vault.DIR}/" in path) continue
                 if (sure && !File(path).exists()) { gone += path; continue }
                 val t = c.getInt(type)

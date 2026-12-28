@@ -24,13 +24,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-/** Plays the clips pushed to the app's own folder, through the real player screen. */
+/** Plays the clips in Movies/PlayerTest, through the real player screen. */
 @RunWith(AndroidJUnit4::class)
 class PlaybackTest {
     private val ins = InstrumentationRegistry.getInstrumentation()
     private val app = App.get(ins.targetContext)
     private val hub by lazy { on { app.hub } }
-    private val dir = File(app.getExternalFilesDir(null), "clips")
+    private val dir = File("/sdcard/Movies/PlayerTest")
     private lateinit var screen: PlayerActivity
 
     private fun <T> on(f: () -> T): T { var r: Result<T>? = null; ins.runOnMainSync { r = runCatching(f) }; return r!!.getOrThrow() }
@@ -120,7 +120,7 @@ class PlaybackTest {
         Log.i("PlaybackTest", "thumbs: $shown loaded in ${SystemClock.elapsedRealtime() - read} ms")
     }
 
-    @Test fun zzLeavesTheAppTidy() { forgetDownloads(); File(app.getExternalFilesDir(null), "tour").deleteRecursively(); val mine = app.db.allProgress().values.filter { "/Movies/PlayerTest/" in it.uri || "/files/clips/" in it.uri }; mine.forEach { app.db.removeProgress(it.key) }; Log.i("PlaybackTest", "forgot ${mine.map { it.title }}, kept ${app.db.allProgress().values.map { it.title }}"); resume = 0; on { app.prefs.resumeMode = 0 } }
+    @Test fun zzLeavesTheAppTidy() { on { app.prefs.subPosition = 0.04f }; forgetDownloads(); File(app.getExternalFilesDir(null), "tour").deleteRecursively(); val mine = app.db.allProgress().values.filter { "/Movies/PlayerTest/" in it.uri || "/files/clips/" in it.uri }; mine.forEach { app.db.removeProgress(it.key) }; Log.i("PlaybackTest", "forgot ${mine.map { it.title }}, kept ${app.db.allProgress().values.map { it.title }}"); resume = 0; on { app.prefs.resumeMode = 0 } }
 
     @Test fun subtitleFileNextToVideoLoads() {
         // The file picked last time is gone, so the one beside the video is used.

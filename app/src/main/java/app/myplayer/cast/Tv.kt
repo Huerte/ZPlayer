@@ -10,7 +10,10 @@ import java.util.Locale
 class TvItem(val id: Int, val mime: String, val title: String, val live: Boolean, val url: (host: String) -> String, val subtitleUrl: (host: String, slot: Int) -> String)
 
 /** How subtitles look. Colours are ARGB. */
-data class TvStyle(val scale: Float, val color: Int, val backAlpha: Float, val outline: Boolean, val shadow: Boolean, val bold: Boolean)
+data class TvStyle(val scale: Float, val color: Int, val backAlpha: Float, val outline: Boolean, val shadow: Boolean, val bold: Boolean, val position: Float = 0.04f) {
+    /** How many rows above the usual place, each about 6% of the picture. 0 leaves the place to the TV. */
+    val rows get() = if (position <= 0.06f) 0 else Math.round(position / (0.06f * scale.coerceAtLeast(0.5f)))
+}
 class TvSubs(val lines: List<SubLine>, val delayMs: Long, val style: TvStyle)
 
 enum class TvPhase { LOADING, PLAYING, PAUSED, ENDED, FAILED }
@@ -48,12 +51,13 @@ interface Tv {
 fun vtt(s: TvSubs): String {
     fun t(ms: Long) = String.format(Locale.US, "%02d:%02d:%02d.%03d", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
     val b = StringBuilder("WEBVTT\n\n")
+    val up = s.style.rows
     for (l in s.lines.sortedBy { it.start }) {
         val from = (l.start + s.delayMs).coerceAtLeast(0)
         val to = l.end + s.delayMs
         if (to <= from) continue
         val text = l.text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").lines().filter { it.isNotBlank() }.joinToString("\n").ifEmpty { null } ?: continue
-        b.append(t(from)).append(" --> ").append(t(to)).append(if (l.top) " line:0" else "").append('\n').append(if (l.italic) "<i>$text</i>" else text).append("\n\n")
+        b.append(t(from)).append(" --> ").append(t(to)).append(if (l.top) " line:0" else if (up > 0) " line:-${up + text.lines().size}" else "").append('\n').append(if (l.italic) "<i>$text</i>" else text).append("\n\n")
     }
     return b.toString()
 }

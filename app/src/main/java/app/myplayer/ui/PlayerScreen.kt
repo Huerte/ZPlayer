@@ -33,6 +33,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.border
@@ -97,7 +101,7 @@ private class Levels(val a: PlayerActivity) {
     /** 0 to 1 is the phone's own volume, 1 to 2 is extra boost. */
     fun volume() = a.hub.tv?.volumeLevel ?: (audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max + a.hub.boost / 100f)
     fun setVolume(v: Float) {
-        a.hub.tv?.let { it.setLevel(v); return }
+        if (a.hub.tv != null) { a.hub.setTvLevel(v); return }
         val n = Math.round(v.coerceIn(0f, 1f) * max)
         if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) != n) runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, n, 0) }
         val extra = ((v - 1f).coerceIn(0f, 1f) * 100).toInt()
@@ -112,7 +116,7 @@ private class Levels(val a: PlayerActivity) {
 }
 
 /** The buttons step aside while these show. */
-private val SWIPES = setOf("bright", "volume", "seek", "fast")
+private val SWIPES = setOf("bright", "volume", "seek", "fast", "sub", "subsize")
 
 /** What a gesture shows while the finger moves. */
 private class Hint(val kind: String, val value: Float = 0f, val text: String = "", val sub: String = "")
@@ -125,6 +129,21 @@ private class Look(p: Prefs) {
     var night by mutableStateOf(false)
     var enhance by mutableIntStateOf(0)
     var filter by mutableIntStateOf(0)
+    var of: String? = null
+}
+
+/** Where the subtitle is, so a finger can take hold of it. */
+private class Grip(val p: Prefs) {
+    var box by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+    var held by mutableStateOf(false)
+    var screen = 1f
+
+    /** A little around the letters counts too. For two fingers it is a wide band, as they rarely both fit on the text. */
+    fun hit(at: Offset, two: Boolean = false): Boolean { val b = box ?: return false; return if (two) at.y in b.top - screen * 0.14f..b.bottom + screen * 0.14f else b.inflate(screen * 0.02f).contains(at) }
+    fun take() { val b = box ?: return; if (!held) { p.subPosition = place((screen - b.bottom) / screen); held = true } }
+    fun move(dy: Float) { p.subPosition = place(p.subPosition - dy / screen) }
+    fun size(by: Float) { p.subSize = (p.subSize * by).coerceIn(12f, 44f); move(0f) }
+    private fun place(v: Float) = v.coerceIn(0f, (0.97f - (box?.height ?: 0f) / screen).coerceIn(0f, 0.9f))
 }
 
 @Composable
@@ -134,6 +153,7 @@ fun PlayerScreen(a: PlayerActivity) {
     val levels = remember { Levels(a) }
     val scope = rememberCoroutineScope()
     val look = remember { Look(p) }
+    val grip = remember { Grip(p) }
     var controls by remember { mutableStateOf(true) }
     var locked by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf<Hint?>(null) }
@@ -150,9 +170,10 @@ fun PlayerScreen(a: PlayerActivity) {
     LaunchedEffect(hub.tv == null) { if (hub.tv != null) { locked = false; if (hub.loopA >= 0) hub.clearLoop() } }
     LaunchedEffect(controls, locked, panels.isEmpty()) { a.bars(controls && !locked && p.showStatus && panels.isEmpty()) }
     LaunchedEffect(hub.message) { hub.message?.let { a.app.toast(it); hub.message = null } }
-    LaunchedEffect(p.subSize, p.subColor, p.subBackground, p.subBackAlpha, p.subBorder, p.subShadow, p.subBold) { hub.pushSubtitles() }
+    LaunchedEffect(p.subSize, p.subColor, p.subBackground, p.subBackAlpha, p.subBorder, p.subShadow, p.subBold, p.subPosition) { hub.pushSubtitles() }
     LaunchedEffect(hub.resumedFrom) { if (hub.resumedFrom != null) { delay(6000); hub.clearResumeHint() } }
-    LaunchedEffect(hub.current?.key) { look.zoom = 1f; delayBox = false }
+    LaunchedEffect(hub.current?.key) { look.zoom = 1f; delayBox = false; if (!p.rememberRatio && hub.current?.key != look.of) look.ratio = 0; look.of = hub.current?.key }
+    LaunchedEffect(a.volumeKeys) { if (a.volumeKeys > 0) { hint = Hint("volume", levels.volume(), levels.steps(levels.volume())); delay(1200); hint = null } }
     LaunchedEffect(label) { if (label != null) { delay(900); label = null } }
     BackHandler(locked) { controls = true }
     BackHandler(panels.isNotEmpty()) { back() }
@@ -160,18 +181,18 @@ fun PlayerScreen(a: PlayerActivity) {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView({ a.host }, Modifier.fillMaxSize()) { it.update(look.ratio, hub.videoWidth, hub.videoHeight, look.zoom, look.mirror, Looks.matrix(look.enhance, look.filter)) }
         if (hub.tv != null) Box(Modifier.fillMaxSize().background(Color(0xFF101312)))
-        SubtitleLayer(hub, p, a.inPip, controls && !locked && panels.isEmpty() && hub.error == null)
+        SubtitleLayer(hub, p, grip, a.inPip, controls && !locked && panels.isEmpty() && hub.error == null && !grip.held)
         if (look.night && hub.tv == null) Box(Modifier.fillMaxSize().background(Color(0x80000000)))
         if (a.inPip) { hub.tv?.let { OnTv(hub, it.name) }; return@Box }
 
         Box(Modifier.fillMaxSize().pointerInput(locked) {
-            gestures(p, hub, levels, a, { locked }, { controls = !controls; touch++ }, { hint = it }, { look.zoom = (look.zoom * it).coerceIn(0.5f, 6f); hint = Hint("zoom", text = "${(look.zoom * 100).toInt()}%") }, scope)
+            gestures(p, hub, levels, a, grip, { locked }, { controls = !controls; touch++ }, { hint = it }, { look.zoom = (look.zoom * it).coerceIn(0.5f, 6f); hint = Hint("zoom", text = "${(look.zoom * 100).toInt()}%") }, scope)
         })
         CompositionLocalProvider(LocalContentColor provides Color.White) {
             if (hub.buffering && hub.error == null && hub.tv == null) CircularProgressIndicator(Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.primary)
             hint?.let { HintView(it) }
             label?.let { Text(it, Modifier.align(Alignment.Center), fontSize = 26.sp, style = TextStyle(shadow = Shadow(Color.Black, Offset(2f, 2f), 6f))) }
-            if (hub.error == null) hub.tv?.let { OnTv(hub, it.name, delayBox) }
+            if (hub.error == null) hub.tv?.let { OnTv(hub, it.name) { open("cast") } }
             hub.error?.let { ErrorPanel(a, it, Modifier.align(Alignment.Center)) }
 
             AnimatedVisibility(controls && hub.error == null && panels.isEmpty() && hint?.kind !in SWIPES, enter = fadeIn(), exit = fadeOut()) {
@@ -209,6 +230,7 @@ private fun HintView(h: Hint) = Box(Modifier.fillMaxSize().safeDrawingPadding())
             }
             Icon(if (h.kind == "bright") Icons.Sun else if (h.value <= 0f) Icons.Mute else Icons.Volume, null, Modifier.size(22.dp))
         }
+        "sub" -> Unit
         "seek" -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
             val shade = TextStyle(shadow = Shadow(Color.Black, Offset(2f, 2f), 6f))
             Text(h.text, fontSize = 29.sp, style = shade); Text(h.sub, fontSize = 20.sp, style = shade)
@@ -236,7 +258,7 @@ private fun ErrorPanel(a: PlayerActivity, text: String, modifier: Modifier) = Co
 
 /** One handler for every gesture, so taps, holds, swipes and pinches can't fight each other. */
 private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures(
-    p: Prefs, hub: PlayerHub, levels: Levels, a: PlayerActivity, locked: () -> Boolean,
+    p: Prefs, hub: PlayerHub, levels: Levels, a: PlayerActivity, grip: Grip, locked: () -> Boolean,
     onTap: () -> Unit, hint: (Hint?) -> Unit, onZoom: (Float) -> Unit, scope: kotlinx.coroutines.CoroutineScope,
 ) {
     val slop = viewConfiguration.touchSlop
@@ -247,14 +269,15 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures
     awaitEachGesture {
         val down = awaitFirstDown()
         val start = down.position
-        var mode = "" // seek, bright, volume, zoom, fast
+        var mode = "" // seek, bright, volume, zoom, fast, sub, subsize
+        val onText = hub.tv == null && grip.hit(start)
         var base = 0f
         var last = 0f
         var target = 0L
         var moved = Offset.Zero
         val hold = scope.launch {
             delay(450)
-            if (p.longPress && mode.isEmpty() && !locked() && hub.tv == null && hub.playing && !hub.isLive()) {
+            if (p.longPress && !onText && mode.isEmpty() && !locked() && hub.tv == null && hub.playing && !hub.isLive()) {
                 mode = "fast"
                 hub.setRate(p.longPressSpeed)
                 if (p.longPressVibrate) buzz(a)
@@ -266,6 +289,13 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures
             val fingers = e.changes.count { it.pressed }
             if (fingers == 0) break
             if (locked()) continue
+            if (fingers >= 2 && hub.tv == null && (mode == "sub" || mode == "subsize" || mode.isEmpty() && (onText || grip.hit(e.calculateCentroid(), true)))) {
+                hold.cancel(); mode = "subsize"; grip.take()
+                grip.size(e.calculateZoom()); grip.move(e.calculatePan().y)
+                hint(Hint("subsize", text = "Subtitle size ${Math.round(p.subSize)}"))
+                e.changes.forEach { it.consume() }
+                continue
+            }
             if (fingers >= 2 && p.pinchZoom && hub.tv == null && (mode.isEmpty() || mode == "zoom")) {
                 hold.cancel(); mode = "zoom"
                 val z = e.calculateZoom()
@@ -280,6 +310,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures
                 // Swipes from the edges belong to the system bars and the back gesture.
                 val edge = start.y < size.height * 0.06f || start.y > size.height * 0.94f
                 mode = when {
+                    onText && abs(moved.y) >= abs(moved.x) -> "sub"
                     edge -> "none"
                     abs(moved.x) > abs(moved.y) -> if (p.gestureSeek && hub.duration > 0) "seek" else "none"
                     start.x < size.width / 2 -> if (p.gestureBrightness && hub.tv == null) "bright" else "none"
@@ -288,9 +319,11 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures
                 base = if (mode == "bright") levels.brightness() else if (mode == "volume") levels.volume() else 0f
                 last = base
                 if (mode == "seek") target = hub.position
+                if (mode == "sub") { grip.take(); hint(Hint("sub")) }
             }
             if (!c.positionChanged()) continue
             when (mode) {
+                "sub" -> grip.move(c.position.y - c.previousPosition.y)
                 "bright" -> { val v = (base - moved.y / (size.height * 0.7f)).coerceIn(0.01f, 1f); levels.setBrightness(v); hint(Hint("bright", v, "${(v * 100).toInt()}")) }
                 "volume" -> {
                     val tv = hub.tv != null
@@ -316,6 +349,8 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures
             "fast" -> { hub.setRate(hub.speed); hint(null) }
             "seek" -> { hub.seekTo(target); hint(null) }
             "bright" -> { if (p.rememberBrightness) p.brightness = levels.brightness(); hint(null) }
+            "sub" -> { grip.held = false; hint(null) }
+            "subsize" -> { grip.held = false; p.subSize = Math.round(p.subSize).toFloat(); scope.launch { delay(500); hint(null) } }
             "volume", "zoom" -> scope.launch { delay(500); hint(null) }
             "" -> {
                 val now = System.currentTimeMillis()
@@ -776,6 +811,7 @@ private val PRESETS = listOf(Preset(-1, 1f, 0f), Preset(-1, 0f, 3f), Preset(0xFF
 @Composable
 private fun StylePanel(p: Prefs, back: () -> Unit) = Panel("Subtitle style", back) {
     Box(Modifier.padding(16.dp, 4.dp).fillMaxWidth().height(84.dp).background(Color(0xFF5B6B74), RoundedCornerShape(6.dp)), Alignment.Center) { SubText("Sample Subtitle", false, p, 1f, Modifier) }
+    Text("You can also drag the subtitle on the video to move it, and pinch it to change its size.", Modifier.padding(16.dp, 4.dp), fontSize = 13.sp, color = Color(0x99FFFFFF))
     Head("Preset styles")
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp)) { PRESETS.forEach { s ->
         val on = p.subColor == s.color && p.subBorder == s.border && (if (p.subBackground) p.subBackAlpha else 0f) == s.back
@@ -844,14 +880,13 @@ private fun DelayStrip(hub: PlayerHub, close: () -> Unit) = Box(Modifier.fillMax
     @Composable
     fun Round(icon: ImageVector, label: String, by: Int) {
         var down by remember { mutableStateOf(false) }
-        val fill by androidx.compose.animation.animateColorAsState(if (down) green else Color(0x1FFFFFFF), label = "fill")
+        val fill by androidx.compose.animation.animateColorAsState(if (down) green else Color(0x80202020), label = "fill")
         val size by androidx.compose.animation.core.animateFloatAsState(if (down) 0.92f else 1f, label = "size")
         Box(Modifier.size(40.dp).graphicsLayer { scaleX = size; scaleY = size }.clip(CircleShape).background(fill).hold(label, { down = it }) { set(hub.subtitleDelay + by * it) }, Alignment.Center) { Icon(icon, null, Modifier.size(20.dp), Color.White) }
     }
-    val shape = RoundedCornerShape(26.dp)
-    // Taps on the box and just around it stay here, so a near miss doesn't close it.
+    // Nothing behind the buttons, so they cover as little of the picture as possible. Taps on them and just around it stay here, so a near miss doesn't close it.
     Box(Modifier.align(Alignment.CenterEnd).safeDrawingPadding().pointerInput(Unit) { detectTapGestures { } }.padding(12.dp)) {
-        Column(Modifier.width(56.dp).clip(shape).background(Color(0xE61E1E20)).border(1.dp, Color(0x1FFFFFFF), shape).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.width(56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (!typing) Round(Icons.Plus, "Subtitles later", 1)
             androidx.compose.foundation.text.BasicTextField(if (typing) field else androidx.compose.ui.text.input.TextFieldValue(shown), { v ->
                 val t = v.text.replace(',', '.').replace('−', '-')
@@ -860,7 +895,7 @@ private fun DelayStrip(hub: PlayerHub, close: () -> Unit) = Box(Modifier.fillMax
                 // Everything is selected, so the first key replaces the old number.
                 if (it.isFocused && !typing) field = androidx.compose.ui.text.input.TextFieldValue(shown, androidx.compose.ui.text.TextRange(0, shown.length))
                 typing = it.isFocused
-            }.semantics { contentDescription = "Subtitle delay in seconds" }, textStyle = TextStyle(color = if (late == 0L) Color.White else green, fontSize = fixed(17), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center), singleLine = true, cursorBrush = androidx.compose.ui.graphics.SolidColor(green),
+            }.semantics { contentDescription = "Subtitle delay in seconds" }, textStyle = TextStyle(color = if (late == 0L) Color.White else green, fontSize = fixed(17), fontWeight = FontWeight.Bold, shadow = Shadow(Color.Black, Offset.Zero, 8f), textAlign = TextAlign.Center), singleLine = true, cursorBrush = androidx.compose.ui.graphics.SolidColor(green),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Done), keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { focus.clearFocus() }))
             if (!typing) Round(Icons.Minus, "Subtitles sooner", -1)
         }
@@ -887,27 +922,38 @@ private fun BookmarkPanel(a: PlayerActivity, back: () -> Unit) {
 // Subtitles
 
 @Composable
-private fun SubtitleLayer(hub: PlayerHub, p: Prefs, small: Boolean, raised: Boolean) = BoxWithConstraints(Modifier.fillMaxSize()) {
+private fun SubtitleLayer(hub: PlayerHub, p: Prefs, grip: Grip, small: Boolean, raised: Boolean) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    grip.screen = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+    /** A held subtitle stays in sight, even when its line is over. */
+    @Composable
+    fun Low(text: String, italic: Boolean, bottom: androidx.compose.ui.unit.Dp, scale: Float) {
+        var last by remember { mutableStateOf("" to false) }
+        if (text.isNotEmpty() && !grip.held) SideEffect { last = text to italic }
+        val (t, i) = if (text.isEmpty() && grip.held) last else text to italic
+        if (t.isEmpty()) return
+        DisposableEffect(Unit) { onDispose { grip.box = null } }
+        SubText(t, i, p, scale, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom).onGloballyPositioned { grip.box = it.boundsInRoot() })
+    }
     // Stays clear of the seek bar and buttons while they show.
-    val bottom = if (raised) maxOf(maxHeight * p.subPosition, 130.dp) else maxHeight * p.subPosition
+    val bottom = if (raised) maxOf(maxHeight * p.subPosition, 134.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()) else maxHeight * p.subPosition
     val scale = if (small) 0.4f else 1f
     val lines = hub.externalLines
-    if (hub.external != null) {
-        if (lines.isNotEmpty()) {
+    if (hub.external != null || hub.inside != null) {
+        if (lines.isNotEmpty() || grip.held) {
             val top = lines.filter { it.top }
             val low = lines.filter { !it.top }
             if (top.isNotEmpty()) SubText(top.joinToString("\n") { it.text }, top.first().italic, p, scale, Modifier.align(Alignment.TopCenter).padding(top = maxHeight * 0.04f))
-            if (low.isNotEmpty()) SubText(low.joinToString("\n") { it.text }, low.first().italic, p, scale, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom))
+            Low(low.joinToString("\n") { it.text }, low.firstOrNull()?.italic == true, bottom, scale)
         }
         return@BoxWithConstraints
     }
     val cues = hub.cues
-    if (cues.isEmpty()) return@BoxWithConstraints
+    if (cues.isEmpty() && !grip.held) return@BoxWithConstraints
     val pictures = cues.filter { it.bitmap != null }
     if (p.subBuiltIn || pictures.isNotEmpty()) {
         // Picture subtitles, and text that should keep its own look, go through Media3's painter.
         AndroidView({ c -> androidx.media3.ui.SubtitleView(c).apply { setApplyEmbeddedStyles(true); setApplyEmbeddedFontSizes(true) } }, Modifier.fillMaxSize()) { it.setCues(cues) }
-    } else SubText(cues.mapNotNull { it.text?.toString()?.trim() }.filter { it.isNotEmpty() }.joinToString("\n"), false, p, scale, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom))
+    } else Low(cues.mapNotNull { it.text?.toString()?.trim() }.filter { it.isNotEmpty() }.joinToString("\n"), false, bottom, scale)
 }
 
 @Composable

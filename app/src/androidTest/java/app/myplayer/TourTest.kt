@@ -14,6 +14,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.myplayer.data.Library
 import app.myplayer.data.Media
 import app.myplayer.ui.Screen.NowPlaying
+import app.myplayer.data.Db
+import app.myplayer.ui.arranged
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -55,9 +57,9 @@ class TourTest {
     private fun snap(name: String) { SystemClock.sleep(350); shell("screencap -p /data/local/tmp/tour/$name.png") }
     private fun shell(c: String) = android.os.ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(c)).use { it.readBytes().decodeToString() }
 
-    private var theme = 0; private var folders = false; private var layout = 0; private var known = emptySet<String>()
-    @Before fun keep() { app.hub; shell("mkdir -p /data/local/tmp/tour"); known = app.db.allProgress().keys; theme = app.prefs.theme; folders = app.prefs.folderView; layout = app.prefs.layout }
-    @After fun close() { on { app.prefs.theme = theme; app.prefs.folderView = folders; app.prefs.layout = layout; app.hub.stop(); screen?.finish() }; SystemClock.sleep(300); app.db.allProgress().keys.filter { it !in known }.forEach { app.db.removeProgress(it) } }
+    private var theme = 0; private var folders = false; private var layout = 0; private var turn = 0; private var place = 0f; private var order = 0 to true; private var known = emptySet<String>()
+    @Before fun keep() { app.hub; shell("mkdir -p /data/local/tmp/tour"); known = app.db.allProgress().keys; theme = app.prefs.theme; folders = app.prefs.folderView; layout = app.prefs.layout; turn = app.prefs.rotation; place = app.prefs.subPosition; order = app.prefs.sort to app.prefs.sortDesc; on { app.prefs.rotation = 2; app.prefs.sort = 0; app.prefs.sortDesc = false } }
+    @After fun close() { on { app.prefs.theme = theme; app.prefs.folderView = folders; app.prefs.layout = layout; app.prefs.rotation = turn; app.prefs.subPosition = place; app.prefs.sort = order.first; app.prefs.sortDesc = order.second; app.hub.stop(); screen?.finish() }; SystemClock.sleep(300); app.db.allProgress().keys.filter { it !in known }.forEach { app.db.removeProgress(it) } }
 
     private fun player(name: String = "01_h264_aac.mp4") {
         screen = ins.startActivitySync(Intent(app, PlayerActivity::class.java).setAction(Intent.ACTION_VIEW).setData(Uri.fromFile(File("/sdcard/Movies/PlayerTest", name))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -218,6 +220,18 @@ class TourTest {
     private fun hash(f: File) = java.security.MessageDigest.getInstance("SHA-256").digest(f.readBytes()).toList()
     private fun asMedia(f: File) = Media(Uri.fromFile(f), f.path, f.name, f.length(), 20_000, f.lastModified(), false)
 
+    @Test fun favorites() {
+        val db = app.db; val had = db.playlistPaths(Db.FAVORITES).toSet(); val sort = on { app.prefs.listSort to app.prefs.listDesc }; home(); until("library", 15_000) { app.library.music.value?.ifEmpty { null } }
+        val v = app.library.videos.value!!.filter { it.path !in had && it.duration > 0 }.take(3); val m = app.library.music.value!!.filter { it.path !in had }.take(3); val mine = v + m
+        try {
+            db.addToPlaylist(Db.FAVORITES, mine.map { it.path }); on { app.prefs.layout = 0; app.prefs.listSort = 0; app.prefs.listDesc = true }
+            press("Playlist"); press("My Favorites"); snap("f01_all"); see(m.last().label)
+            press("Music *"); SystemClock.sleep(300); assertTrue(nodes().none { it.isCalled(v.last().name) }); see(m.last().label); snap("f02_music"); press("Videos *"); see(v.last().name); assertTrue(nodes().none { it.isCalled(m.last().label) }); press("All *")
+            press("Search this list"); type(m[0].title.take(12)); SystemClock.sleep(500); see(m[0].label); assertTrue(nodes().none { it.isCalled(v.last().name) }); snap("f03_search"); type("zzzzqq"); see("Nothing here matches."); press("Search this list")
+            press("Date added"); press("Size"); press("OK"); assertEquals(3, on { app.prefs.listSort }); snap("f04_size"); on { app.prefs.layout = 1 }; snap("f05_grid"); on { app.prefs.layout = 2 }; snap("f06_text")
+            val l = arranged(mine, 3, true); assertEquals(mine.map { it.size }.sortedDescending(), l.map { it.size }); assertEquals(mine.reversed(), arranged(mine, 0, true))
+        } finally { db.removeFromPlaylist(Db.FAVORITES, mine.map { it.path }); on { app.prefs.listSort = sort.first; app.prefs.listDesc = sort.second } }
+    }
     @Test fun trashAndRename() {
         val f = copyOfClip("zz_trash_test.mp4"); val h = hash(f); val before = app.db.trash().map { it.id }.toSet()
         try {
@@ -306,7 +320,7 @@ class TourTest {
         try {
             SystemClock.sleep(800); touch(wide * .3f, high * .5f, wide * .6f, high * .5f); assertTrue("swipe seeks: ${on { app.hub.position }}", on { app.hub.position > 5000 })
             audio.setStreamVolume(3, 2, 0); Thread { SystemClock.sleep(900); snap("g01_volume") }.start(); touch(wide * .75f, high * .85f, wide * .75f, high * .12f, hold = 1200); assertTrue("volume went past the maximum: ${on { app.hub.boost }}", on { app.hub.boost > 0 } && audio.getStreamVolume(3) == audio.getStreamMaxVolume(3))
-            snap("g01b_after"); touch(wide * .62f, high * .5f, wide * .62f, high * .98f); snap("g01c_down"); touch(wide * .62f, high * .5f, wide * .62f, high * .75f); assertEquals(0, on { app.hub.boost }); assertTrue(audio.getStreamVolume(3) < audio.getStreamMaxVolume(3)); audio.setStreamVolume(3, 0, 0)
+            snap("g01b_after"); touch(wide * .8f, high * .5f, wide * .8f, high * .98f); snap("g01c_down"); touch(wide * .8f, high * .5f, wide * .8f, high * .75f); assertEquals(0, on { app.hub.boost }); assertTrue(audio.getStreamVolume(3) < audio.getStreamMaxVolume(3)); audio.setStreamVolume(3, 0, 0)
             Thread { SystemClock.sleep(600); snap("g02_bright") }.start(); touch(wide * .25f, high * .3f, wide * .25f, high * .6f, hold = 700)
             on { app.hub.seekTo(1000); app.hub.play() }; SystemClock.sleep(700); touch(wide * .5f, high * .5f, wide * .5f, high * .5f, hold = 900, steps = 1); Thread.sleep(200); assertEquals(1f, on { app.hub.player.playbackParameters.speed })
             on { app.hub.pause(); app.hub.seekTo(15_000) }; SystemClock.sleep(500); repeat(2) { touch(wide * .15f, high * .5f, wide * .15f, high * .5f, steps = 1).also { } }

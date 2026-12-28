@@ -45,6 +45,8 @@ class PlayerActivity : ComponentActivity() {
     val hub get() = app.hub
     lateinit var host: VideoHost
     var inPip by mutableStateOf(false)
+    /** Counts presses of the volume keys while casting, so the screen can show the level. */
+    var volumeKeys by mutableStateOf(0); private set
     private var hostEngine = false
     private var shown = false
 
@@ -91,8 +93,8 @@ class PlayerActivity : ComponentActivity() {
     /** The volume keys turn the TV up and down while casting. */
     override fun onKeyDown(code: Int, e: android.view.KeyEvent?): Boolean {
         val tv = hub.tv ?: return super.onKeyDown(code, e)
-        when (code) { android.view.KeyEvent.KEYCODE_VOLUME_UP -> tv.setLevel(tv.volumeLevel + 0.04f); android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> tv.setLevel(tv.volumeLevel - 0.04f); else -> return super.onKeyDown(code, e) }
-        hub.message = "TV volume ${Math.round(tv.volumeLevel * 100)}%"
+        when (code) { android.view.KeyEvent.KEYCODE_VOLUME_UP -> hub.setTvLevel(tv.volumeLevel + 0.04f); android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> hub.setTvLevel(tv.volumeLevel - 0.04f); else -> return super.onKeyDown(code, e) }
+        volumeKeys++
         return true
     }
 
@@ -111,7 +113,7 @@ class PlayerActivity : ComponentActivity() {
         if (shown) hub.attach(host)
     }
 
-    override fun onStart() { super.onStart(); shown = true; engineChanged(); bars(false) }
+    override fun onStart() { super.onStart(); shown = true; engineChanged(); bars(barsShown) }
 
     override fun onStop() {
         super.onStop()
@@ -134,9 +136,11 @@ class PlayerActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) bars(false) }
+    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) bars(barsShown) }
 
+    private var barsShown = false
     fun bars(show: Boolean) = WindowCompat.getInsetsController(window, window.decorView).run {
+        barsShown = show
         systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (show) show(WindowInsetsCompat.Type.systemBars()) else hide(WindowInsetsCompat.Type.systemBars())
     }

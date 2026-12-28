@@ -378,16 +378,16 @@ fun MediaScreen(a: MainActivity, title: String, items: List<Media>, empty: Strin
 // Lists of media
 
 @Composable
-fun MediaList(a: MainActivity, items: List<Media>, playlist: Long? = null, header: (@Composable () -> Unit)? = null) {
+fun MediaList(a: MainActivity, items: List<Media>, playlist: Long? = null, cover: Boolean = false, header: (@Composable () -> Unit)? = null) {
     val app = a.app
     val version by app.db.version.collectAsState()
     val progress by produceState(emptyMap<String, Progress>(), version) { value = withContext(Dispatchers.IO) { app.db.allProgress() } }
     val subs by produceState(emptyMap<String, List<String>>(), items) {
-        if (items.none { it.audio }) value = withContext(Dispatchers.IO) {
-            items.map { it.folder }.distinct().associateWith { d -> runCatching { java.io.File(d).list().orEmpty().filter { it.substringAfterLast('.').lowercase() in SUB_BADGES } }.getOrDefault(emptyList()) }
+        if (cover || items.none { it.audio }) value = withContext(Dispatchers.IO) {
+            items.filter { !it.audio }.map { it.folder }.distinct().associateWith { d -> runCatching { java.io.File(d).list().orEmpty().filter { it.substringAfterLast('.').lowercase() in SUB_BADGES } }.getOrDefault(emptyList()) }
         }
     }
-    val formats = { m: Media -> subs[m.folder].orEmpty().filter { it.startsWith(m.title, true) }.map { it.substringAfterLast('.').uppercase() }.distinct().take(3) }
+    val formats = { m: Media -> if (m.audio) emptyList() else subs[m.folder].orEmpty().filter { it.startsWith(m.title, true) }.map { it.substringAfterLast('.').uppercase() }.distinct().take(3) }
     var chosen by remember { mutableStateOf(setOf<String>()) }
     LaunchedEffect(a.nav.selecting) { if (!a.nav.selecting) chosen = emptySet() }
     var menu by remember { mutableStateOf<List<Media>?>(null) }
@@ -406,26 +406,26 @@ fun MediaList(a: MainActivity, items: List<Media>, playlist: Long? = null, heade
             Btn(Icons.More, "Actions for selected") { if (chosen.isNotEmpty()) menu = items.filter { it.path in chosen } }
             Checkbox(chosen.size == items.size && items.isNotEmpty(), { chosen = if (it) items.map { m -> m.path }.toSet() else emptySet() })
         }
-        if (app.prefs.layout == 1 && items.none { it.audio }) LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
+        if (app.prefs.layout == 1 && (cover || items.none { it.audio })) LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
             if (header != null) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { header() }
             items(items, { it.path }) { m ->
                 Column(Modifier.combinedClickable(onClick = { open(m) }, onLongClick = { long(m) }).padding(8.dp, 6.dp)) {
                     Box { Picture(m, progress[m.key], Modifier.fillMaxWidth().aspectRatio(16f / 9)); if (selecting) Checkbox(m.path in chosen, null, Modifier.align(Alignment.TopEnd).padding(6.dp)) }
                     Row(Modifier.padding(top = 7.dp)) {
-                        Text(m.name, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(m.label, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (!selecting) Icon(Icons.More, "More about ${m.name}", Modifier.size(22.dp).clickable { menu = listOf(m) }, MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (isNew(m, progress[m.key])) NewBadge(Modifier.padding(end = 4.dp))
                         formats(m).take(1).forEach { FormatBadge(it) }
-                        Spacer(Modifier.weight(1f))
-                        Text(if (app.prefs.sort == 2) bytes(m.size) else shortDate(m.date), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (m.audio) Text(songLine(m), Modifier.weight(1f).padding(end = 6.dp), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant) else Spacer(Modifier.weight(1f))
+                        Text(if (if (cover) app.prefs.listSort == 3 else app.prefs.sort == 2) bytes(m.size) else shortDate(m.date), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         } else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
             if (header != null) item { header() }
-            items(items, { it.path }) { m -> MediaRow(a, m, progress[m.key], if (selecting) m.path in chosen else null, formats(m), { long(m) }, { menu = listOf(m) }) { open(m) } }
+            items(items, { it.path }) { m -> MediaRow(a, m, progress[m.key], if (selecting) m.path in chosen else null, formats(m), { long(m) }, { menu = listOf(m) }, cover) { open(m) } }
         }
     }
     menu?.let { MediaMenu(a, it, playlist, { menu = null }) { menu = null; a.nav.selecting = false } }
@@ -433,17 +433,19 @@ fun MediaList(a: MainActivity, items: List<Media>, playlist: Long? = null, heade
 
 private val SUB_BADGES = setOf("srt", "vtt", "ass", "ssa", "smi", "sub")
 
-/** [selected] is null when nothing is being selected. */
+private fun songLine(m: Media) = listOf(time(m.duration), m.artist).filter { it.isNotEmpty() }.joinToString(" · ")
+
+/** [selected] is null when nothing is being selected. With [cover] songs look like videos do. */
 @Composable
-fun MediaRow(a: MainActivity, m: Media, p: Progress?, selected: Boolean?, formats: List<String>, onLong: () -> Unit, onMore: () -> Unit, onClick: () -> Unit) {
+fun MediaRow(a: MainActivity, m: Media, p: Progress?, selected: Boolean?, formats: List<String>, onLong: () -> Unit, onMore: () -> Unit, cover: Boolean = false, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val current = a.app.hub.current?.path == m.path
     val ink = if (current) scheme.primary else scheme.onSurface
-    val side = if (a.app.prefs.sort == 2) bytes(m.size) else shortDate(m.date)
+    val side = if (if (cover) a.app.prefs.listSort == 3 else a.app.prefs.sort == 2) bytes(m.size) else shortDate(m.date)
     val touch = Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong)
     @Composable fun End(modifier: Modifier = Modifier) = if (selected != null) Checkbox(selected, null, modifier.padding(end = 12.dp, top = 4.dp)) else Dots("More about ${m.name}", modifier, onMore)
     when {
-        m.audio -> Row(touch.height(tall(64)).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        m.audio && !cover -> Row(touch.height(tall(64)).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(m.label, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = ink)
                 Text(listOf(if (p != null && p.duration > 0) "${time(p.position)}/${time(p.duration)}" else time(m.duration), m.artist).filter { it.isNotEmpty() }.joinToString(" · "), Modifier.padding(top = 1.dp), fontSize = 12.sp, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -451,13 +453,12 @@ fun MediaRow(a: MainActivity, m: Media, p: Progress?, selected: Boolean?, format
             Column(horizontalAlignment = Alignment.End) { End(Modifier.height(30.dp)); Text(side, Modifier.padding(end = 16.dp), fontSize = 10.sp, lineHeight = 13.sp, color = scheme.onSurfaceVariant) }
         }
         a.app.prefs.layout == 2 -> Column(touch) {
-            Row(Modifier.padding(start = 16.dp, top = 12.dp)) { Text(m.name, Modifier.weight(1f).padding(top = 4.dp), fontSize = 14.sp, lineHeight = 19.sp, color = ink); End(Modifier.height(30.dp)) }
+            Row(Modifier.padding(start = 16.dp, top = 12.dp)) { Text(m.label, Modifier.weight(1f).padding(top = 4.dp), fontSize = 14.sp, lineHeight = 19.sp, color = ink); End(Modifier.height(30.dp)) }
             Row(Modifier.padding(start = 16.dp, end = 22.dp, top = 6.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (isNew(m, p)) NewBadge(Modifier.padding(end = 4.dp))
                 formats.forEach { FormatBadge(it, Modifier.padding(end = 4.dp)) }
                 if (p != null && p.duration > 0) LinearProgressIndicator({ (p.position.toFloat() / p.duration).coerceIn(0f, 1f) }, Modifier.width(120.dp).height(3.dp).padding(end = 8.dp), trackColor = Color(0x4D979797), drawStopIndicator = {})
-                Text(time(m.duration), fontSize = 13.sp, color = scheme.onSurfaceVariant)
-                Spacer(Modifier.weight(1f))
+                Text(if (m.audio) songLine(m) else time(m.duration), Modifier.weight(1f).padding(end = 8.dp), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = scheme.onSurfaceVariant)
                 Text(side, fontSize = 13.sp, color = scheme.onSurfaceVariant)
             }
             HorizontalDivider(thickness = 0.5.dp)
@@ -465,11 +466,11 @@ fun MediaRow(a: MainActivity, m: Media, p: Progress?, selected: Boolean?, format
         else -> Row(touch.padding(start = 16.dp, top = 10.dp, bottom = 10.dp).height(tall(77))) {
             Picture(m, p, Modifier.size(85.dp, 77.dp))
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Row(Modifier.weight(1f)) { Text(m.name, Modifier.weight(1f).padding(top = 1.dp), fontSize = 14.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = ink); End(Modifier.height(26.dp)) }
+                Row(Modifier.weight(1f)) { Text(m.label, Modifier.weight(1f).padding(top = 1.dp), fontSize = 14.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = ink); End(Modifier.height(26.dp)) }
                 Row(Modifier.padding(end = 22.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (isNew(m, p)) NewBadge(Modifier.padding(end = 4.dp))
                     formats.forEach { FormatBadge(it, Modifier.padding(end = 4.dp)) }
-                    Spacer(Modifier.weight(1f))
+                    if (m.audio) Text(songLine(m), Modifier.weight(1f).padding(end = 8.dp), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = scheme.onSurfaceVariant) else Spacer(Modifier.weight(1f))
                     Text(side, fontSize = 13.sp, color = scheme.onSurfaceVariant)
                 }
             }
@@ -589,17 +590,74 @@ private fun playlistItems(app: App, id: Long): List<Media> {
     return app.db.playlistPaths(id).mapNotNull(byPath::get)
 }
 
+private val LIST_ORDERS = listOf("Oldest first" to "Newest first", "A first" to "Z first", "Oldest first" to "Newest first", "Smallest first" to "Largest first", "Shortest first" to "Longest first")
+
+@Composable
+private fun ListSortDialog(p: app.myplayer.data.Prefs, close: () -> Unit) {
+    var by by remember { mutableIntStateOf(p.listSort) }
+    var down by remember { mutableStateOf(p.listDesc) }
+    Box2("Sort by", close, "OK", onYes = { p.listSort = by; p.listDesc = down; close() }) {
+        Choices(listOf("Date added", "Name", "File date", "Size", "Length"), by) { by = it; down = it != 1 }
+        Spacer(Modifier.height(18.dp))
+        val (up, low) = LIST_ORDERS[by]
+        if (by == 1) Choices(listOf(up, low), if (down) 1 else 0) { down = it == 1 } else Choices(listOf(low, up), if (down) 0 else 1) { down = it == 0 }
+    }
+}
+
+/** Items come in the order they were added. */
+fun arranged(items: List<Media>, by: Int, down: Boolean): List<Media> {
+    val sorted = when (by) { 1 -> items.sortedWith { x, y -> Library.natural(x.label, y.label) }; 2 -> items.sortedBy { it.date }; 3 -> items.sortedBy { it.size }; 4 -> items.sortedBy { it.duration }; else -> items }
+    return if (down) sorted.asReversed() else sorted
+}
+
+/** Favorites and playlists hold videos and songs side by side, so both look the same here. */
 @Composable
 private fun PlaylistScreen(a: MainActivity, s: Screen.PlaylistView) {
+    val p = a.app.prefs
     val version by a.app.db.version.collectAsState()
     val videos by a.app.library.videos.collectAsState()
     val music by a.app.library.music.collectAsState()
     val items = remember(version, videos, music) { playlistItems(a.app, s.id) }
+    var kind by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) } // 0 all, 1 videos, 2 music
+    var words by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var sorting by remember { mutableStateOf(false) }
+    val songs = items.count { it.audio }
+    val mixed = songs in 1 until items.size
+    val shown = remember(items, kind, words, p.listSort, p.listDesc) {
+        val w = words.orEmpty().lowercase().split(' ').filter { it.isNotEmpty() }
+        arranged(items.filter { m -> (!mixed || kind == 0 || m.audio == (kind == 2)) && w.all { x -> x in "${m.name} ${m.artist} ${m.album}".lowercase() } }, p.listSort, p.listDesc)
+    }
+    fun play(audio: Boolean, shuffle: Boolean = false) { val l = shown.filter { it.audio == audio }.let { if (shuffle) it.shuffled() else it }; if (l.isNotEmpty()) { if (audio) a.playMusic(l, 0) else a.playVideo(l, 0) } }
+    androidx.activity.compose.BackHandler(words != null && !a.nav.selecting) { words = null }
     Column {
-        if (!a.nav.selecting) Bar(s.name, a.nav::back)
-        Pull(Modifier.weight(1f), a.app.library::reload) { if (items.isEmpty()) Empty("This playlist is empty. Add videos or songs from their menu.", pull = true) else MediaList(a, items, s.id) }
+        if (!a.nav.selecting) Bar(s.name, a.nav::back) {
+            if (items.isNotEmpty()) {
+                Btn(Icons.Search, "Search this list", size = 24) { words = if (words == null) "" else null }
+                StyleBtn(a, 24)
+                MoreMenu(listOf(Triple("Select", Icons.Select) { a.nav.selecting = true }, Triple("Sort by", Icons.UpDown) { sorting = true }, Triple("Refresh", Icons.Refresh) { a.app.library.refresh() }))
+            }
+        }
+        if (items.isNotEmpty() && !a.nav.selecting) {
+            words?.let { Entry(it, "Search ${s.name}", Modifier.padding(16.dp, 8.dp), type = androidx.compose.ui.text.input.KeyboardType.Text, end = { if (it.isNotEmpty()) Btn(Icons.Close, "Clear", size = 18) { words = "" } }) { t -> words = t } }
+            if (mixed) Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), Arrangement.spacedBy(8.dp)) { listOf("All ${items.size}", "Videos ${items.size - songs}", "Music $songs").forEachIndexed { i, n -> Pill(n, kind == i) { kind = i } } }
+        }
+        Pull(Modifier.weight(1f), a.app.library::reload) {
+            if (items.isEmpty()) Empty(if (s.id == Db.FAVORITES) "No favorites yet. Tap the heart while something plays, or choose Add to playlist from its menu." else "This playlist is empty. Add videos or songs from their menu.", pull = true)
+            else if (shown.isEmpty()) Empty("Nothing here matches.", pull = true)
+            else MediaList(a, shown, s.id, cover = true) {
+                val both = shown.any { it.audio } && shown.any { !it.audio }
+                Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    @Composable fun Do(icon: ImageVector, name: String, act: () -> Unit) = Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = act).padding(8.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, Modifier.size(20.dp), MaterialTheme.colorScheme.primary); Text(name, Modifier.padding(start = 6.dp), fontSize = 15.sp, maxLines = 1) }
+                    if (both) { Do(Icons.Play, "Videos") { play(false) }; Do(Icons.Play, "Music") { play(true) } }
+                    else { Do(Icons.Play, "Play") { play(shown[0].audio) }; Do(Icons.Shuffle, "Shuffle") { play(shown[0].audio, true) } }
+                    Spacer(Modifier.weight(1f))
+                    Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Sort by") { sorting = true }.padding(8.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) { Text(listOf("Date added", "Name", "File date", "Size", "Length")[p.listSort], fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant); Icon(Icons.UpDown, null, Modifier.padding(start = 4.dp).size(16.dp), MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+            }
+        }
         MiniPlayer(a)
     }
+    if (sorting) ListSortDialog(p) { sorting = false }
 }
 
 // Music
