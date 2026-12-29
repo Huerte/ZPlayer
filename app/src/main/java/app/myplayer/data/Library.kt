@@ -86,12 +86,12 @@ class Library(private val context: Context, private val prefs: Prefs, scope: Cor
             for (r in requests) {
                 val all = runCatching { load() }.getOrDefault(emptyList())
                 val vids = all.filter { !it.audio }
-                val mus = all.filter { it.audio }
-                subBadges.value = scanSubBadges(vids)
                 sorted(vids)
-                sorted(mus)
                 videos.value = vids
+                val mus = all.filter { it.audio }
+                sorted(mus)
                 music.value = mus
+                subBadges.value = scanSubBadges(vids)
                 loads.value++
                 runCatching { findMissed(all) }
                 delay(1500) // many files changing at once cause one reload, not hundreds

@@ -24,10 +24,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -36,6 +40,7 @@ import androidx.lifecycle.lifecycleScope
 import app.myplayer.player.VideoHost
 import app.myplayer.ui.MyTheme
 import app.myplayer.ui.PlayerScreen
+import app.myplayer.ui.ToastOverlay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,7 +91,10 @@ class PlayerActivity : ComponentActivity() {
                 }
                 LaunchedEffect(hub.current?.key, hub.videoWidth, hub.videoHeight, app.prefs.rotation, app.prefs.landscapeFlip, hub.tv == null) { requestedOrientation = orientation() }
                 androidx.activity.compose.BackHandler { leave() }
-                PlayerScreen(this)
+                Box(Modifier.fillMaxSize()) {
+                    PlayerScreen(this@PlayerActivity)
+                    if (!inPip) ToastOverlay(app.notice, bottomPadding = 88.dp)
+                }
             }
         }
     }

@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -70,6 +71,7 @@ class MainActivity : ComponentActivity() {
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(App.scaled(base))
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(R.style.AppTheme)
         super.onCreate(savedInstanceState)
         setContent {
             val theme = themes.getOrElse(app.prefs.theme) { themes[0] }
@@ -79,11 +81,13 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(bars, bars)
             }
             MyTheme(app.prefs.theme) {
-                var showIntro by rememberSaveable { mutableStateOf(true) }
+                val videosLoaded = app.library.videos.collectAsState().value != null
+                var introTimedOut by rememberSaveable { mutableStateOf(false) }
                 LaunchedEffect(Unit) {
-                    delay(800)
-                    showIntro = false
+                    delay(450)
+                    introTimedOut = true
                 }
+                val showIntro = !introTimedOut && canRead && !videosLoaded
                 Box(Modifier.fillMaxSize().safeDrawingPadding()) {
                     if (!canRead) AccessScreen(this@MainActivity) else {
                         BackHandler(nav.stack.size > 1) { nav.back() }
@@ -99,7 +103,8 @@ class MainActivity : ComponentActivity() {
                     app.work?.let { (what, part) ->
                         androidx.compose.material3.AlertDialog({}, {}, title = { Text(what) }, text = { LinearProgressIndicator({ part }, Modifier.fillMaxWidth().height(6.dp)) })
                     }
-                    AnimatedVisibility(showIntro, exit = fadeOut(tween(250))) {
+                    ToastOverlay(app.notice, bottomPadding = 76.dp)
+                    AnimatedVisibility(showIntro, exit = fadeOut(tween(150))) {
                         IntroOverlay()
                     }
                 }
@@ -132,7 +137,15 @@ class MainActivity : ComponentActivity() {
 
     fun openLink(url: String) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure { app.toast("No browser found") } }
 
-    fun openFile() = pick.launch(arrayOf("video/*", "audio/*", "application/*"))
+    private var lastLaunchAt = 0L
+    private fun allowLaunch(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastLaunchAt < 350L) return false
+        lastLaunchAt = now
+        return true
+    }
+
+    fun openFile() { if (allowLaunch()) pick.launch(arrayOf("video/*", "audio/*", "application/*")) }
 
     fun choosePlaylist(onPicked: (Uri, String?) -> Unit) {
         onPlaylistPicked = onPicked
@@ -140,11 +153,15 @@ class MainActivity : ComponentActivity() {
     }
 
     fun playVideo(list: List<Media>, at: Int) {
+        if (!allowLaunch()) return
         app.hub.play(list, at)
         startActivity(Intent(this, PlayerActivity::class.java).setAction("return"))
     }
 
-    fun playLink(url: String) = startActivity(Intent(this, PlayerActivity::class.java).setAction("link").setData(Uri.parse(url.trim())))
+    fun playLink(url: String) {
+        if (!allowLaunch()) return
+        startActivity(Intent(this, PlayerActivity::class.java).setAction("link").setData(Uri.parse(url.trim())))
+    }
 
     fun playMusic(list: List<Media>, at: Int) { app.hub.play(list, at); nav.go(Screen.NowPlaying) }
 

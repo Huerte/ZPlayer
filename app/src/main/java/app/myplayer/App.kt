@@ -41,6 +41,10 @@ class App : Application() {
 
     /** A long job shown over the app: what it is and how far along. */
     var work by mutableStateOf<Pair<String, Float>?>(null)
+    /** Single-slot in-app toast message; replaces immediately on rapid clicks so messages never queue up. */
+    var notice by mutableStateOf<String?>(null); private set
+    private var noticeJob: kotlinx.coroutines.Job? = null
+    private var sysToast: Toast? = null
     var vaultOpen by mutableStateOf(false)
     var vaultVersion by mutableStateOf(0)
     private var visible = 0
@@ -73,7 +77,20 @@ class App : Application() {
         }
     }
 
-    fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    fun toast(s: String) {
+        scope.launch {
+            if (visible > 0) {
+                sysToast?.cancel()
+                noticeJob?.cancel()
+                notice = s
+                val duration = if (s.length > 44) 2600L else 1700L
+                noticeJob = scope.launch { kotlinx.coroutines.delay(duration); notice = null }
+            } else {
+                sysToast?.cancel()
+                sysToast = Toast.makeText(this@App, s, Toast.LENGTH_SHORT).also { it.show() }
+            }
+        }
+    }
 
     /** Runs a file job off the main thread and reports a problem if there was one. */
     fun run(done: String? = null, job: () -> String?) = scope.launch {

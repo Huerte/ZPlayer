@@ -81,30 +81,33 @@ class PlaybackService : MediaSessionService() {
 
     private fun liked(hub: PlayerHub) = hub.current?.path?.let { it.isNotEmpty() && App.get(this).db.isFavorite(it) } ?: false
 
-    /** Songs get a heart and the repeat mode, videos get ten seconds back and forward. */
+    /** Songs get a heart and close (X), videos get 10s back and close (X), live gets close (X). Android MediaStyle caps at 5 buttons. */
     private fun buttons(hub: PlayerHub): List<CommandButton> {
         fun button(icon: Int, name: String, command: String, slot: Int) = CommandButton.Builder(icon).setDisplayName(name).setSessionCommand(SessionCommand(command, Bundle.EMPTY)).setSlots(slot).build()
+        val close = CommandButton.Builder(CommandButton.ICON_UNDEFINED).setCustomIconResId(R.drawable.ic_close).setDisplayName("Close").setSessionCommand(SessionCommand(CLOSE, Bundle.EMPTY)).setSlots(CommandButton.SLOT_FORWARD_SECONDARY).build()
         val m = hub.current ?: return emptyList()
         return when {
-            m.live -> emptyList()
+            m.live -> listOf(close)
             m.audio -> {
-                val (icon, name) = when (App.get(this).prefs.repeat) {
-                    Repeat.ALL -> CommandButton.ICON_REPEAT_ALL to "Repeat all"
-                    Repeat.ONE -> CommandButton.ICON_REPEAT_ONE to "Repeat this one"
-                    Repeat.SHUFFLE -> CommandButton.ICON_SHUFFLE_ON to "Shuffle"
-                    else -> CommandButton.ICON_REPEAT_OFF to "Play in order"
-                }
                 val heart = liked(hub).let { button(if (it) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED, if (it) "Remove from Favorites" else "Add to Favorites", LIKE, CommandButton.SLOT_BACK_SECONDARY) }
-                listOfNotNull(heart.takeIf { m.path.isNotEmpty() }, button(icon, name, REPEAT, CommandButton.SLOT_FORWARD_SECONDARY))
+                if (m.path.isNotEmpty()) listOf(heart, close) else {
+                    val (icon, name) = when (App.get(this).prefs.repeat) {
+                        Repeat.ALL -> CommandButton.ICON_REPEAT_ALL to "Repeat all"
+                        Repeat.ONE -> CommandButton.ICON_REPEAT_ONE to "Repeat this one"
+                        Repeat.SHUFFLE -> CommandButton.ICON_SHUFFLE_ON to "Shuffle"
+                        else -> CommandButton.ICON_REPEAT_OFF to "Play in order"
+                    }
+                    listOf(button(icon, name, REPEAT, CommandButton.SLOT_BACK_SECONDARY), close)
+                }
             }
-            else -> listOf(button(CommandButton.ICON_SKIP_BACK_10, "Back 10 seconds", BACK, CommandButton.SLOT_BACK_SECONDARY), button(CommandButton.ICON_SKIP_FORWARD_10, "Forward 10 seconds", FORWARD, CommandButton.SLOT_FORWARD_SECONDARY))
+            else -> listOf(button(CommandButton.ICON_SKIP_BACK_10, "Back 10 seconds", BACK, CommandButton.SLOT_BACK_SECONDARY), close)
         }
     }
 
     private inner class Commands(private val hub: PlayerHub) : MediaSession.Callback {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
             MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().apply { listOf(LIKE, REPEAT, BACK, FORWARD).forEach { add(SessionCommand(it, Bundle.EMPTY)) } }.build()).build()
+                .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().apply { listOf(LIKE, REPEAT, BACK, FORWARD, CLOSE).forEach { add(SessionCommand(it, Bundle.EMPTY)) } }.build()).build()
 
         override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
             val app = App.get(this@PlaybackService)
@@ -113,6 +116,7 @@ class PlaybackService : MediaSessionService() {
                 FORWARD -> hub.seekBy(10_000)
                 REPEAT -> { app.prefs.repeat = CYCLE[(CYCLE.indexOf(app.prefs.repeat) + 1) % CYCLE.size]; refresh(hub) }
                 LIKE -> hub.current?.path?.takeIf { it.isNotEmpty() }?.let { if (liked(hub)) app.db.removeFromPlaylist(Db.FAVORITES, listOf(it)) else app.db.addToPlaylist(Db.FAVORITES, listOf(it)); refresh(hub) }
+                CLOSE -> { hub.stop(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
                 else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -139,6 +143,7 @@ class PlaybackService : MediaSessionService() {
         const val REPEAT = "zplayer.repeat"
         const val BACK = "zplayer.back"
         const val FORWARD = "zplayer.forward"
+        const val CLOSE = "zplayer.close"
         val CYCLE = listOf(Repeat.ORDER, Repeat.ALL, Repeat.ONE, Repeat.SHUFFLE)
     }
 

@@ -4,6 +4,9 @@
 package app.myplayer.ui
 
 import kotlinx.coroutines.launch
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -286,6 +289,31 @@ fun Section(text: String) = Text(text, Modifier.padding(start = 16.dp, top = 20.
 fun Empty(text: String, action: String? = null, pull: Boolean = false, onAction: () -> Unit = {}) = Column(Modifier.fillMaxSize().then(if (pull) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(40.dp), Arrangement.Center, Alignment.CenterHorizontally) {
     Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
     if (action != null) { Spacer(Modifier.height(20.dp)); GreenButton(action, onClick = onAction) }
+}
+
+/** Single-slot floating pill notice that updates in place on rapid taps and never blocks touches. */
+@Composable
+fun BoxScope.ToastOverlay(text: String?, bottomPadding: Dp = 76.dp) {
+    var last by remember { mutableStateOf("") }
+    if (text != null) last = text
+    AnimatedVisibility(
+        visible = text != null,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp).padding(bottom = bottomPadding),
+        enter = fadeIn(tween(140)),
+        exit = fadeOut(tween(180)),
+    ) {
+        Box(
+            Modifier
+                .widthIn(max = 340.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0xEB1E2126))
+                .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(24.dp))
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            Alignment.Center,
+        ) {
+            Text(last, color = Color(0xFFF3F5F8), fontSize = 13.5.sp, lineHeight = 18.sp, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
+    }
 }
 
 /** Placeholder card rows shown while a list or its thumbnails load for the first time. */

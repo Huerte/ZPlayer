@@ -158,6 +158,8 @@ fun PlayerScreen(a: PlayerActivity) {
     var locked by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf<Hint?>(null) }
     var label by remember { mutableStateOf<String?>(null) }
+    var labelTick by remember { mutableIntStateOf(0) }
+    val boostShown = remember { BooleanArray(1) }
     var panels by remember { mutableStateOf(listOf<String>()) }
     var delayBox by remember { mutableStateOf(false) }
     var touch by remember { mutableIntStateOf(0) }
@@ -174,7 +176,7 @@ fun PlayerScreen(a: PlayerActivity) {
     LaunchedEffect(hub.resumedFrom) { if (hub.resumedFrom != null) { delay(6000); hub.clearResumeHint() } }
     LaunchedEffect(hub.current?.key) { look.zoom = 1f; delayBox = false; if (!p.rememberRatio && hub.current?.key != look.of) look.ratio = 0; look.of = hub.current?.key }
     LaunchedEffect(a.volumeKeys) { if (a.volumeKeys > 0) { hint = Hint("volume", levels.volume(), levels.steps(levels.volume())); delay(1200); hint = null } }
-    LaunchedEffect(label) { if (label != null) { delay(900); label = null } }
+    LaunchedEffect(label, labelTick) { if (label != null) { delay(900); label = null } }
     BackHandler(locked) { controls = true }
     BackHandler(panels.isNotEmpty()) { back() }
 
@@ -186,7 +188,7 @@ fun PlayerScreen(a: PlayerActivity) {
         if (a.inPip) { hub.tv?.let { OnTv(hub, it.name) }; return@Box }
 
         Box(Modifier.fillMaxSize().pointerInput(locked) {
-            gestures(p, hub, levels, a, grip, { locked }, { controls = !controls; touch++ }, { hint = it }, { look.zoom = (look.zoom * it).coerceIn(0.5f, 6f); hint = Hint("zoom", text = "${(look.zoom * 100).toInt()}%") }, scope)
+            gestures(p, hub, levels, a, grip, boostShown, { locked }, { controls = !controls; touch++ }, { hint = it }, { look.zoom = (look.zoom * it).coerceIn(0.5f, 6f); hint = Hint("zoom", text = "${(look.zoom * 100).toInt()}%") }, scope)
         })
         CompositionLocalProvider(LocalContentColor provides Color.White) {
             if (hub.buffering && hub.error == null && hub.tv == null) CircularProgressIndicator(Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.primary)
@@ -197,7 +199,7 @@ fun PlayerScreen(a: PlayerActivity) {
 
             AnimatedVisibility(controls && hub.error == null && panels.isEmpty() && hint?.kind !in SWIPES, enter = fadeIn(), exit = fadeOut()) {
                 if (locked) Box(Modifier.fillMaxSize().safeDrawingPadding()) { Btn(Icons.Lock, "Unlock controls", Modifier.align(Alignment.CenterStart).padding(start = 20.dp).background(Color(0x99000000), CircleShape)) { locked = false; touch++ } }
-                else Controls(a, look, p.screenshotButton && !delayBox, { touch++ }, { locked = true; touch++ }, { label = it }, open)
+                else Controls(a, look, p.screenshotButton && !delayBox, { touch++ }, { locked = true; touch++ }, { label = it; labelTick++ }, open)
             }
             val low = if (controls && panels.isEmpty()) 128.dp else 20.dp
             Column(Modifier.align(Alignment.BottomStart).safeDrawingPadding().padding(bottom = low), Arrangement.spacedBy(6.dp)) {
@@ -258,7 +260,7 @@ private fun ErrorPanel(a: PlayerActivity, text: String, modifier: Modifier) = Co
 
 /** One handler for every gesture, so taps, holds, swipes and pinches can't fight each other. */
 private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures(
-    p: Prefs, hub: PlayerHub, levels: Levels, a: PlayerActivity, grip: Grip, locked: () -> Boolean,
+    p: Prefs, hub: PlayerHub, levels: Levels, a: PlayerActivity, grip: Grip, boostShown: BooleanArray, locked: () -> Boolean,
     onTap: () -> Unit, hint: (Hint?) -> Unit, onZoom: (Float) -> Unit, scope: kotlinx.coroutines.CoroutineScope,
 ) {
     val slop = viewConfiguration.touchSlop
@@ -329,7 +331,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures
                     val tv = hub.tv != null
                     val v = (base - moved.y / (size.height * 0.7f)).coerceIn(0f, if (tv) 1f else 2f)
                     // Like the original: a nudge at the phone's maximum, then the same small count goes on into the boost.
-                    if (!tv && last < 1f && v >= 1f) { buzz(a); a.app.toast("Keep sliding for extra volume, up to 200%.") }
+                    if (!tv && last < 1f && v >= 1f) { buzz(a); if (!boostShown[0]) { boostShown[0] = true; a.app.toast("Keep sliding for extra volume, up to 200%.") } }
                     last = v
                     levels.setVolume(v)
                     hint(Hint("volume", v, levels.steps(v)))
