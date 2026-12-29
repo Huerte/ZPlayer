@@ -766,8 +766,6 @@ private fun NowPlayingScreen(a: MainActivity) {
                 Row(Modifier.height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Btn(Icons.Back, "Back", onClick = a.nav::back); Spacer(Modifier.weight(1f))
                     if (words && hasLyrics) LyricsMenu(a.app, m, { covered = it }) { sheet = "lyrics" }
-                    Pill(speedText(hub.speed), hub.speed != 1f, side = 11) { sheet = "speed" }
-                    Spacer(Modifier.width(6.dp))
                     Pill("Lyrics", words) { words = !words }
                     Btn(Icons.Equalizer, "Equalizer") { a.nav.go(Screen.EqualizerView) }
                 }
@@ -815,6 +813,29 @@ private fun NowPlayingScreen(a: MainActivity) {
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 26.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     SkipBtn(-a.app.prefs.seekSeconds) { hub.seekBy(-a.app.prefs.seekSeconds * 1000L) }
+                    Box(
+                        Modifier
+                            .sizeIn(minWidth = 56.dp, minHeight = 40.dp)
+                            .clip(CircleShape)
+                            .clickable(onClickLabel = "Playback speed") { sheet = "speed" }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                speedText(hub.speed),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (hub.speed != 1f) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.88f),
+                            )
+                            Text(
+                                "SPEED",
+                                fontSize = 8.sp,
+                                letterSpacing = 0.8.sp,
+                                color = if (hub.speed != 1f) MaterialTheme.colorScheme.primary.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.45f),
+                            )
+                        }
+                    }
                     SkipBtn(a.app.prefs.seekSeconds) { hub.seekBy(a.app.prefs.seekSeconds * 1000L) }
                 }
                 } }
