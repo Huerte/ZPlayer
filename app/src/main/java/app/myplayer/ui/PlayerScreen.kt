@@ -457,7 +457,7 @@ private fun Controls(a: PlayerActivity, look: Look, camera: Boolean, touched: ()
                     if (!live) { SkipBtn(p.seekSeconds) { hub.seekBy(p.seekSeconds * 1000L); touched() }; if (wide && !casting) Text("Speed", Modifier.clickable { open("speed") }.padding(2.dp, 10.dp), fontSize = fixed(14), fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false) }
                     if (casting) { if (live) Spacer(small) else Box(small.clip(CircleShape).clickable(onClickLabel = "Speed") { open("speed") }, Alignment.Center) { Text(speedText(hub.speed).uppercase(), fontSize = fixed(14), fontWeight = FontWeight.Medium, maxLines = 1, color = if (hub.speed != 1f) MaterialTheme.colorScheme.primary else Color.White) } }
                     else Btn(ratioIcon(look.ratio), "Ratio", small) {
-                        if (p.ratioOnTap) { look.ratio = RATIO_ORDER[(RATIO_ORDER.indexOf(look.ratio) + 1) % 4]; if (p.rememberRatio) p.ratio = look.ratio; look.zoom = 1f; say(Ratio.names[look.ratio]); touched() } else open("ratio")
+                        if (p.ratioOnTap) { look.ratio = RATIO_ORDER[(RATIO_ORDER.indexOf(look.ratio) + 1) % RATIO_ORDER.size]; if (p.rememberRatio) p.ratio = look.ratio; look.zoom = 1f; say(Ratio.names[look.ratio]); touched() } else open("ratio")
                     }
                 }
             }
@@ -465,7 +465,8 @@ private fun Controls(a: PlayerActivity, look: Look, camera: Boolean, touched: ()
     }
 }
 
-private val RATIO_ORDER = listOf(0, 1, 3, 2) // Fit, Fill, Original, Stretch
+private val RATIO_ORDER = listOf(0, 1, 2) // Fit, Fill, Stretch
+private val SCREEN_RATIOS = listOf(0, 1, 2, 3) // Fit, Fill, Stretch, 1:1
 private fun ratioIcon(i: Int) = when (i) { 1 -> Icons.RatioFill; 2 -> Icons.RatioStretch; 3 -> Icons.RatioOriginal; else -> Icons.Ratio }
 
 // Panels: the right half of a wide screen, or the lower part of a tall one
@@ -531,7 +532,7 @@ private fun PanelContent(a: PlayerActivity, name: String, look: Look, levels: Le
         "ratio" -> Panel("Ratio", back) {
             val set = { i: Int -> look.ratio = i; look.zoom = 1f; if (p.rememberRatio) p.ratio = i }
             Head("Screen")
-            Row(Modifier.padding(horizontal = 6.dp)) { RATIO_ORDER.forEach { i -> Round(ratioIcon(i), Ratio.names[i], look.ratio == i, true) { set(i) } } }
+            Row(Modifier.padding(horizontal = 6.dp)) { SCREEN_RATIOS.forEach { i -> Round(ratioIcon(i), Ratio.names[i], look.ratio == i, true) { set(i) } } }
             for ((t, range) in listOf("Standard" to 4..9, "Cinema" to 10..13)) {
                 Head(t)
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(20.dp)) { range.forEach { i ->

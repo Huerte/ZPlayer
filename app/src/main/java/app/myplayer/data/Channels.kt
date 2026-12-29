@@ -111,6 +111,14 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
 
     fun remove(l: StreamList) { file(l.url).delete(); store(lists - l); all.value = all.value?.filter { it.list != l.name } }
 
+    fun rename(l: StreamList, newName: String): Boolean {
+        val clean = newName.trim()
+        if (clean.isEmpty() || clean == l.name || lists.any { it != l && it.name == clean }) return false
+        store(lists.map { if (it == l) it.copy(name = clean) else it })
+        all.value = all.value?.map { if (it.list == l.name) it.copy(list = clean) else it }
+        return true
+    }
+
     private fun file(url: String) = File(dir, "${java.util.UUID.nameUUIDFromBytes(url.toByteArray())}.m3u")
 
     private fun readAll(own: List<StreamList> = lists): List<Channel> {

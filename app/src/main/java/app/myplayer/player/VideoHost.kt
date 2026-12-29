@@ -18,7 +18,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 object Ratio {
-    val names = listOf("Fit", "Fill", "Stretch", "Original", "16:9", "4:3", "18:9", "19.5:9", "20:9", "21:9", "1.85:1", "2.21:1", "2.35:1", "2.39:1")
+    val names = listOf("Original", "Fill", "Stretch", "1:1", "16:9", "4:3", "18:9", "19.5:9", "20:9", "21:9", "1.85:1", "2.21:1", "2.35:1", "2.39:1")
     private val fixed = mapOf(4 to 16f / 9, 5 to 4f / 3, 6 to 2f, 7 to 19.5f / 9, 8 to 20f / 9, 9 to 21f / 9, 10 to 1.85f, 11 to 2.21f, 12 to 2.35f, 13 to 2.39f)
 
     /** Size of the picture inside a screen of [w] by [h]. */

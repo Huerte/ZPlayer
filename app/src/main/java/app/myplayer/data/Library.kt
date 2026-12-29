@@ -206,28 +206,42 @@ class Library(private val context: Context, private val prefs: Prefs, scope: Cor
 
         fun folders(list: List<Media>) = list.groupBy { it.folder }.map { Folder(it.key, it.value) }
 
-        /** Orders "Episode 2" before "Episode 10". */
+        /** Orders "Episode 2" before "Episode 10" without allocating substrings. */
         fun natural(a: String, b: String): Int {
             var i = 0
             var j = 0
-            while (i < a.length && j < b.length) {
-                if (a[i].isDigit() && b[j].isDigit()) {
-                    val x = a.substring(i).takeWhile(Char::isDigit)
-                    val y = b.substring(j).takeWhile(Char::isDigit)
-                    val nx = x.trimStart('0')
-                    val ny = y.trimStart('0')
-                    val d = if (nx.length != ny.length) nx.length - ny.length else nx.compareTo(ny)
-                    if (d != 0) return d
-                    i += x.length
-                    j += y.length
+            val la = a.length
+            val lb = b.length
+            while (i < la && j < lb) {
+                val ca = a[i]
+                val cb = b[j]
+                if (ca.isDigit() && cb.isDigit()) {
+                    var iEnd = i
+                    while (iEnd < la && a[iEnd].isDigit()) iEnd++
+                    var jEnd = j
+                    while (jEnd < lb && b[jEnd].isDigit()) jEnd++
+                    var iStart = i
+                    while (iStart < iEnd && a[iStart] == '0') iStart++
+                    var jStart = j
+                    while (jStart < jEnd && b[jStart] == '0') jStart++
+                    val lenDiff = (iEnd - iStart) - (jEnd - jStart)
+                    if (lenDiff != 0) return lenDiff
+                    while (iStart < iEnd) {
+                        val d = a[iStart] - b[jStart]
+                        if (d != 0) return d
+                        iStart++
+                        jStart++
+                    }
+                    i = iEnd
+                    j = jEnd
                 } else {
-                    val d = a[i].lowercaseChar().compareTo(b[j].lowercaseChar())
+                    val d = ca.lowercaseChar() - cb.lowercaseChar()
                     if (d != 0) return d
                     i++
                     j++
                 }
             }
-            return (a.length - i) - (b.length - j)
+            return (la - i) - (lb - j)
         }
     }
 }
@@ -253,11 +267,18 @@ object Thumbs {
         if (broken(m)) return null
         return withContext(Dispatchers.IO) {
             val f = file(context, m)
-            // A stored one is read straight away, without waiting behind those still being made.
-            f?.takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }?.also { cache.put(m.key, it) }
+            // A stored one is read straight away in RGB_565 (half the RAM), without waiting behind those still being made.
+            f?.takeIf { it.exists() }?.let { decodeSmall(it.path) }?.also { cache.put(m.key, it) }
                 ?: gate.withPermit { cache.get(m.key) ?: make(context, m, vault, f)?.also { cache.put(m.key, it) } }
         }
     }
+
+    private fun decodeSmall(path: String): Bitmap? = runCatching {
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        BitmapFactory.decodeFile(path, opts)
+    }.getOrNull()
 
     private fun make(context: Context, m: Media, vault: Vault?, keep: File?): Bitmap? {
         val b = runCatching {
@@ -278,12 +299,14 @@ object Thumbs {
         return b
     }
 
-    /** Makes the missing ones ahead of time, newest first. It waits while [busy], so it never disturbs a video. */
+    /** Makes the missing ones ahead of time, newest first. It waits while [busy], so it never disturbs a video or scrolling. */
     suspend fun warm(context: Context, videos: List<Media>, busy: () -> Boolean) {
-        for (m in videos.sortedByDescending { it.date }) {
+        val ordered = withContext(Dispatchers.Default) { videos.sortedByDescending { it.date } }
+        for (m in ordered) {
             val f = file(context, m) ?: continue
             while (busy()) delay(3000)
-            withContext(Dispatchers.IO) { if (!f.exists() && !broken(m)) gate.withPermit { make(context, m, null, f) } }
+            val made = withContext(Dispatchers.IO) { if (!f.exists() && !broken(m)) gate.withPermit { make(context, m, null, f) != null } else false }
+            if (made) delay(40) // keeps eMMC/CPU responsive on low-end devices
         }
     }
 

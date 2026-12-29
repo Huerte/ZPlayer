@@ -18,13 +18,30 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import app.myplayer.data.Media
 import app.myplayer.ui.*
 
@@ -62,6 +79,11 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(bars, bars)
             }
             MyTheme(app.prefs.theme) {
+                var showIntro by rememberSaveable { mutableStateOf(true) }
+                LaunchedEffect(Unit) {
+                    delay(800)
+                    showIntro = false
+                }
                 Box(Modifier.fillMaxSize().safeDrawingPadding()) {
                     if (!canRead) AccessScreen(this@MainActivity) else {
                         BackHandler(nav.stack.size > 1) { nav.back() }
@@ -76,6 +98,9 @@ class MainActivity : ComponentActivity() {
                     }
                     app.work?.let { (what, part) ->
                         androidx.compose.material3.AlertDialog({}, {}, title = { Text(what) }, text = { LinearProgressIndicator({ part }, Modifier.fillMaxWidth().height(6.dp)) })
+                    }
+                    AnimatedVisibility(showIntro, exit = fadeOut(tween(250))) {
+                        IntroOverlay()
                     }
                 }
             }
@@ -128,5 +153,32 @@ class MainActivity : ComponentActivity() {
         if (uris.isEmpty()) return
         val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0]) else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
         startActivity(Intent.createChooser(i.setType(if (items.all { it.audio }) "audio/*" else "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+    }
+}
+
+@Composable
+private fun IntroOverlay() {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Image(
+            painterResource(R.drawable.logo_scales),
+            null,
+            Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+            alpha = 0.14f,
+        )
+        Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+            Image(painterResource(R.drawable.logo_play), null, Modifier.size(88.dp))
+            Text("ZPlayer", Modifier.padding(top = 12.dp), fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)
+            Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text("Loading…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Text(
+            "by Huerte",
+            Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 16.dp),
+            fontSize = 12.sp,
+            color = Color(0x88FFFFFF).takeIf { MaterialTheme.colorScheme.background == Color.Black } ?: MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+        )
     }
 }

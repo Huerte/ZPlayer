@@ -417,7 +417,7 @@ fun CleanerScreen(a: MainActivity) {
         Row(Modifier.padding(16.dp, 12.dp), Arrangement.spacedBy(8.dp)) { listOf("Large", "Duplicates", "Watched").forEachIndexed { i, n -> Pill(n, kind == i) { kind = i } } }
         val list = found
         when {
-            list == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+            list == null -> SkeletonList(10, 96.dp, 58.dp)
             list.isEmpty() -> Empty(listOf("No videos over 50 MB.", "No duplicate videos.", "No watched videos.")[kind])
             else -> {
                 Text("${list.size} videos, ${bytes(list.sumOf { it.size })}. " + if (kind == 1) "One copy of each is kept and not listed." else "Long-press to select.", Modifier.padding(16.dp, 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
@@ -523,7 +523,7 @@ private fun ColumnScope.PrivateList(a: MainActivity, task: (suspend () -> Unit) 
     Bar("Private Folder", a.nav::back) { Btn(Icons.Settings, "Private folder settings") { menu = true } }
     val items = list
     when {
-        items == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+        items == null -> SkeletonList(10, 96.dp, 58.dp)
         items.isEmpty() -> Empty("No private videos yet. Open the menu of any video and choose \"Move to Private Folder\".")
         else -> LazyColumn(Modifier.weight(1f)) { items(items, { it.path }) { m -> MediaRow(a, m, null, null, emptyList(), { chosen = m }, { chosen = m }) { a.playVideo(items, items.indexOf(m)) } } }
     }

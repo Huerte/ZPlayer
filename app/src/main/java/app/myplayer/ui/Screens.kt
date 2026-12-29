@@ -197,16 +197,21 @@ private fun VideoHome(a: MainActivity) {
                 Triple("Buy me a coffee", Icons.Coffee) { a.openLink(COFFEE) },
             ))
         }
+        val sortedVideos by produceState<List<Media>>(emptyList(), list, app.prefs.sort, app.prefs.sortDesc) {
+            value = list?.let { l -> withContext(Dispatchers.Default) { app.library.sorted(l) } }.orEmpty()
+        }
+        val folderCount = remember(list) { list?.let { Library.folders(it).size } ?: 0 }
+        val totalSize = remember(list) { list?.let { bytes(it.sumOf { m -> m.size }) } }
         val head: @Composable () -> Unit = {
             Column {
                 if (!a.canWrite) Text("Allow access to all files to see every video, use Trash and load subtitles.", Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)).clickable { a.askAllFiles() }.padding(16.dp, 10.dp), fontSize = 13.sp)
                 Chips(a)
                 RecentStrip(a, version)
-                if (list != null) CountLine(a, if (folders) "${Library.folders(list).size} FOLDERS" else "${list.size} VIDEOS", if (folders) null else bytes(list.sumOf { it.size }), !folders) { sorting = true }
+                if (list != null) CountLine(a, if (folders) "$folderCount FOLDERS" else "${list.size} VIDEOS", if (folders) null else totalSize, !folders) { sorting = true }
             }
         }
-        if (list == null) { head(); Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() } }
-        else Pull(Modifier.weight(1f), app.library::reload) { if (folders) FolderList(a, list, false, head) else MediaList(a, app.library.sorted(list), header = head) }
+        if (list == null) { head(); SkeletonList(10, 96.dp, 58.dp) }
+        else Pull(Modifier.weight(1f), app.library::reload) { if (folders) FolderList(a, list, false, head) else MediaList(a, sortedVideos, header = head) }
     }
 }
 
@@ -366,8 +371,14 @@ fun MediaScreen(a: MainActivity, title: String, items: List<Media>, empty: Strin
         }
         Pull(Modifier.weight(1f), a.app.library::reload) {
             if (items.isEmpty()) Empty(empty ?: if (audio) "No music" else "No Video", pull = true)
-            else MediaList(a, a.app.library.sorted(items)) {
-                Text("${items.size} ${if (audio) "SONGS" else "VIDEOS"}     ${bytes(items.sumOf { it.size })}", Modifier.padding(16.dp, 8.dp, 16.dp, 0.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else {
+                val sortedItems by produceState(items, items, a.app.prefs.sort, a.app.prefs.sortDesc) {
+                    value = withContext(Dispatchers.Default) { a.app.library.sorted(items) }
+                }
+                val totalSize = remember(items) { bytes(items.sumOf { it.size }) }
+                MediaList(a, sortedItems) {
+                    Text("${items.size} ${if (audio) "SONGS" else "VIDEOS"}     $totalSize", Modifier.padding(16.dp, 8.dp, 16.dp, 0.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
         MiniPlayer(a)
@@ -382,12 +393,16 @@ fun MediaList(a: MainActivity, items: List<Media>, playlist: Long? = null, cover
     val app = a.app
     val version by app.db.version.collectAsState()
     val progress by produceState(emptyMap<String, Progress>(), version) { value = withContext(Dispatchers.IO) { app.db.allProgress() } }
-    val subs by produceState(emptyMap<String, List<String>>(), items) {
+    val formatsByPath by produceState(emptyMap<String, List<String>>(), items, cover) {
         if (cover || items.none { it.audio }) value = withContext(Dispatchers.IO) {
-            items.filter { !it.audio }.map { it.folder }.distinct().associateWith { d -> runCatching { java.io.File(d).list().orEmpty().filter { it.substringAfterLast('.').lowercase() in SUB_BADGES } }.getOrDefault(emptyList()) }
-        }
+            val byFolder = items.filter { !it.audio }.map { it.folder }.distinct().associateWith { d ->
+                runCatching { java.io.File(d).list().orEmpty().filter { it.substringAfterLast('.').lowercase() in SUB_BADGES } }.getOrDefault(emptyList())
+            }
+            items.filter { !it.audio }.associate { m ->
+                m.path to byFolder[m.folder].orEmpty().filter { it.startsWith(m.title, true) }.map { it.substringAfterLast('.').uppercase() }.distinct().take(3)
+            }
+        } else value = emptyMap()
     }
-    val formats = { m: Media -> if (m.audio) emptyList() else subs[m.folder].orEmpty().filter { it.startsWith(m.title, true) }.map { it.substringAfterLast('.').uppercase() }.distinct().take(3) }
     var chosen by remember { mutableStateOf(setOf<String>()) }
     LaunchedEffect(a.nav.selecting) { if (!a.nav.selecting) chosen = emptySet() }
     var menu by remember { mutableStateOf<List<Media>?>(null) }
@@ -408,7 +423,7 @@ fun MediaList(a: MainActivity, items: List<Media>, playlist: Long? = null, cover
         }
         if (app.prefs.layout == 1 && (cover || items.none { it.audio })) LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
             if (header != null) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { header() }
-            items(items, { it.path }) { m ->
+            items(items, key = { it.path }, contentType = { 1 }) { m ->
                 Column(Modifier.combinedClickable(onClick = { open(m) }, onLongClick = { long(m) }).padding(8.dp, 6.dp)) {
                     Box { Picture(m, progress[m.key], Modifier.fillMaxWidth().aspectRatio(16f / 9)); if (selecting) Checkbox(m.path in chosen, null, Modifier.align(Alignment.TopEnd).padding(6.dp)) }
                     Row(Modifier.padding(top = 7.dp)) {
@@ -417,7 +432,7 @@ fun MediaList(a: MainActivity, items: List<Media>, playlist: Long? = null, cover
                     }
                     Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (isNew(m, progress[m.key])) NewBadge(Modifier.padding(end = 4.dp))
-                        formats(m).take(1).forEach { FormatBadge(it) }
+                        formatsByPath[m.path].orEmpty().take(1).forEach { FormatBadge(it) }
                         if (m.audio) Text(songLine(m), Modifier.weight(1f).padding(end = 6.dp), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant) else Spacer(Modifier.weight(1f))
                         Text(if (if (cover) app.prefs.listSort == 3 else app.prefs.sort == 2) bytes(m.size) else shortDate(m.date), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -425,7 +440,7 @@ fun MediaList(a: MainActivity, items: List<Media>, playlist: Long? = null, cover
             }
         } else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
             if (header != null) item { header() }
-            items(items, { it.path }) { m -> MediaRow(a, m, progress[m.key], if (selecting) m.path in chosen else null, formats(m), { long(m) }, { menu = listOf(m) }, cover) { open(m) } }
+            items(items, key = { it.path }, contentType = { 1 }) { m -> MediaRow(a, m, progress[m.key], if (selecting) m.path in chosen else null, formatsByPath[m.path].orEmpty(), { long(m) }, { menu = listOf(m) }, cover) { open(m) } }
         }
     }
     menu?.let { MediaMenu(a, it, playlist, { menu = null }) { menu = null; a.nav.selecting = false } }
@@ -679,11 +694,13 @@ private fun MusicHome(a: MainActivity) {
             MoreMenu(listOf(Triple("Select", Icons.Select) { scope.launch { state.scrollToPage(0) }; a.nav.selecting = true }, Triple("Sort by", Icons.UpDown) { sorting = true }, Triple("Refresh", Icons.Refresh) { app.library.refresh() }, Triple("Equalizer", Icons.Equalizer) { a.nav.go(Screen.EqualizerView) }, Triple("Settings", Icons.Settings) { a.nav.go(Screen.Settings) }))
         }
         Tabs(listOf("SONGS", "FOLDERS", "ALBUMS", "ARTISTS"), state.currentPage) { scope.launch { state.animateScrollToPage(it) } }
-        if (list == null) Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+        if (list == null) SkeletonList(12, 48.dp, 48.dp, roundThumb = true)
         else HorizontalPager(state, Modifier.weight(1f), userScrollEnabled = !a.nav.selecting) { page -> Pull(Modifier.fillMaxSize(), app.library::reload) {
             when (page) {
                 0 -> if (list.isEmpty()) Empty("No music. Short sounds are hidden in Settings.", pull = true) else {
-                    val s = app.library.sorted(list)
+                    val s by produceState(list, list, app.prefs.sort, app.prefs.sortDesc) {
+                        value = withContext(Dispatchers.Default) { app.library.sorted(list) }
+                    }
                     MediaList(a, s) {
                         Row(Modifier.fillMaxWidth().clickable { a.playMusic(s, 0) }.padding(16.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(24.dp).background(MaterialTheme.colorScheme.primary, CircleShape), Alignment.Center) { Icon(Icons.Play, null, Modifier.size(15.dp), MaterialTheme.colorScheme.background) }

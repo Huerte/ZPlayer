@@ -40,6 +40,7 @@ import app.myplayer.data.Channel
 import app.myplayer.data.Channels
 import app.myplayer.data.Library
 import app.myplayer.data.Logos
+import app.myplayer.data.StreamList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -105,6 +106,8 @@ fun ChannelsScreen(a: MainActivity) {
     var text by rememberSaveable { mutableStateOf("") }
     var seed by rememberSaveable { mutableIntStateOf(1) }
     var dialog by remember { mutableStateOf("") }
+    var renaming by remember { mutableStateOf<StreamList?>(null) }
+    var renameText by remember { mutableStateOf("") }
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { lib.load() }
@@ -188,7 +191,7 @@ fun ChannelsScreen(a: MainActivity) {
         val now = shown
         Pull(Modifier.weight(1f).fillMaxWidth(), lib::reload) {
             when {
-                now == null -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) { CircularProgressIndicator(); Text("Loading channels…", Modifier.padding(top = 14.dp), fontSize = 14.sp, color = quiet) }
+                now == null -> SkeletonList(12, 72.dp, 46.dp)
                 now.flat.isEmpty() -> when {
                     searching -> Empty("No channel called \"$text\".")
                     tab == 1 -> Empty("Tap the heart next to a channel to keep it here.", pull = true)
@@ -217,7 +220,26 @@ fun ChannelsScreen(a: MainActivity) {
         "add" -> AddDialog(a, { dialog = "" }) { tab = 3; own = if (lib.lists.size > 1) it else ""; dialog = "" }
         "lists" -> Box2("My channel lists", { dialog = "" }, "Add", "Close", onYes = { dialog = "add" }) {
             if (lib.lists.isEmpty()) Text("Channels you add from a TV provider are listed here.", Modifier.padding(22.dp, 6.dp), color = quiet)
-            lib.lists.forEach { l -> Line(l.name, icon = Icons.Playlist, end = { Btn(Icons.Trash, "Remove ${l.name}", size = 20) { if (own == l.name) own = ""; lib.remove(l) } }) { tab = 3; own = if (lib.lists.size > 1) l.name else ""; dialog = "" } }
+            lib.lists.forEach { l -> Line(l.name, icon = Icons.Playlist, end = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Btn(Icons.Pencil, "Rename ${l.name}", size = 20) { renaming = l; renameText = l.name; dialog = "rename" }
+                    Btn(Icons.Trash, "Remove ${l.name}", size = 20) { if (own == l.name) own = ""; lib.remove(l) }
+                }
+            }) { tab = 3; own = if (lib.lists.size > 1) l.name else ""; dialog = "" } }
+        }
+        "rename" -> {
+            val target = renaming
+            val clean = renameText.trim()
+            val duplicate = target != null && lib.lists.any { it != target && it.name == clean }
+            Box2("Rename list", { dialog = "lists" }, "Save", enabled = target != null && clean.isNotEmpty() && clean != target.name && !duplicate, onYes = {
+                if (target != null && lib.rename(target, clean)) {
+                    if (own == target.name) own = clean
+                    dialog = "lists"
+                }
+            }) {
+                Field(renameText, "List name", type = KeyboardType.Text) { renameText = it }
+                if (duplicate) Text("A list with that name already exists.", Modifier.padding(22.dp, 6.dp), color = Color(0xFFFF8A80), fontSize = 13.sp)
+            }
         }
     }
 }
@@ -343,6 +365,12 @@ private fun AddDialog(a: MainActivity, close: () -> Unit, done: (String) -> Unit
             else -> Field(url, "Playlist link (.m3u)", hint = "Paste it here") { url = it; problem = null }
         }
         Field(name, "Name (you can leave this empty)", type = KeyboardType.Text) { name = it }
+        if (busy) {
+            Column(Modifier.fillMaxWidth().padding(22.dp, 10.dp)) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
+                Text(if (mode == 2) "Reading playlist file…" else "Downloading playlist…", Modifier.padding(top = 6.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         problem?.let { err ->
             Text(err, Modifier.padding(22.dp, 10.dp), color = Color(0xFFFF8A80), fontSize = 14.sp, textAlign = TextAlign.Start)
             if (mode == 0 && (Channels.looksLikeSingleStream(url) || "single stream" in err.lowercase())) {

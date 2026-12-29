@@ -4,6 +4,12 @@
 package app.myplayer.ui
 
 import kotlinx.coroutines.launch
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.onFocusChanged
@@ -280,6 +286,32 @@ fun Section(text: String) = Text(text, Modifier.padding(start = 16.dp, top = 20.
 fun Empty(text: String, action: String? = null, pull: Boolean = false, onAction: () -> Unit = {}) = Column(Modifier.fillMaxSize().then(if (pull) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(40.dp), Arrangement.Center, Alignment.CenterHorizontally) {
     Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
     if (action != null) { Spacer(Modifier.height(20.dp)); GreenButton(action, onClick = onAction) }
+}
+
+/** Placeholder card rows shown while a list or its thumbnails load for the first time. */
+@Composable
+fun SkeletonList(rows: Int = 10, thumbWidth: Dp = 72.dp, thumbHeight: Dp = 46.dp, roundThumb: Boolean = false) {
+    val pulse = androidx.compose.animation.core.rememberInfiniteTransition(label = "skeleton")
+    val alpha by pulse.animateFloat(
+        0.08f, 0.20f,
+        androidx.compose.animation.core.infiniteRepeatable(
+            androidx.compose.animation.core.tween(850),
+            androidx.compose.animation.core.RepeatMode.Reverse,
+        ),
+        label = "pulse",
+    )
+    val fill = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)
+    Column(Modifier.fillMaxSize().padding(top = 6.dp)) {
+        repeat(rows) { i ->
+            Row(Modifier.fillMaxWidth().height(tall(64)).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(thumbWidth, thumbHeight).clip(RoundedCornerShape(if (roundThumb) 24.dp else 4.dp)).background(fill))
+                Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.fillMaxWidth(if (i % 2 == 0) 0.68f else 0.52f).height(14.dp).clip(RoundedCornerShape(4.dp)).background(fill))
+                    Box(Modifier.fillMaxWidth(if (i % 3 == 0) 0.34f else 0.44f).height(10.dp).clip(RoundedCornerShape(4.dp)).background(fill))
+                }
+            }
+        }
+    }
 }
 
 /** Pulling the list down refreshes it. What is inside must scroll, even when it is empty. */
