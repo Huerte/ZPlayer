@@ -193,7 +193,7 @@ fun ChannelsScreen(a: MainActivity) {
                     searching -> Empty("No channel called \"$text\".")
                     tab == 1 -> Empty("Tap the heart next to a channel to keep it here.", pull = true)
                     tab == 2 -> Empty("Channels you watch show up here.", pull = true)
-                    tab == 3 -> Empty("Have channels from a TV provider? Add them here.", "Add my channels", pull = true) { dialog = "add" }
+                    tab == 3 -> Empty("Have channels from a TV provider or an .m3u file? Add them here.", "Add my channels", pull = true) { dialog = "add" }
                     else -> Empty("No channels here.", if (filtered) "Show all channels" else null, pull = true) { clear() }
                 }
                 else -> {
@@ -279,39 +279,78 @@ private fun Field(value: String, label: String, secret: Boolean = false, type: K
 private fun LinkDialog(a: MainActivity, close: () -> Unit) {
     val lib = a.app.channels
     var url by remember { mutableStateOf("") }
-    fun go(u: String) { val full = u.trim().let { if ("://" in it) it else "https://$it" }; lib.rememberLink(full); close(); a.playLink(full) }
+    fun go(u: String) { val full = Channels.normalizeUrl(u); lib.rememberLink(full); close(); a.playLink(full) }
     Box2("Open a link", close, "Play", enabled = url.isNotBlank(), onYes = { go(url) }) {
-        Field(url, "Link to a video or live stream", hint = "Paste it here") { url = it }
+        Field(url, "Single video or live stream (.m3u8, .ts, .mp4)", hint = "Paste it here") { url = it }
         lib.links.forEach { l -> Line(l, icon = Icons.History, end = { Btn(Icons.Close, "Remove", size = 18) { lib.forgetLink(l) } }) { go(l) } }
     }
 }
 
-/** A provider hands out either a playlist address or a server with a login. Both end up as a playlist address. */
+/** A provider hands out a playlist link, a local .m3u file, or a server with a login. */
 @Composable
 private fun AddDialog(a: MainActivity, close: () -> Unit, done: (String) -> Unit) {
     val scope = rememberCoroutineScope()
-    var login by remember { mutableStateOf(false) }
+    var mode by remember { mutableIntStateOf(0) } // 0 link, 1 login, 2 file
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
+    var fileLabel by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
-    val ready = !busy && url.isNotBlank() && (!login || user.isNotBlank() && pass.isNotBlank())
+    val ready = !busy && when (mode) {
+        1 -> url.isNotBlank() && user.isNotBlank() && pass.isNotBlank()
+        else -> url.isNotBlank()
+    }
     Box2("Add my channels", close, if (busy) "Loading…" else "Add", enabled = ready, onYes = {
         busy = true; problem = null
         scope.launch {
-            val n = name.trim().ifEmpty { url.trim().substringAfter("://").substringBefore('/').substringBefore(':') }
-            problem = a.app.channels.add(n, if (login) Channels.login(url, user, pass) else url.trim().let { if ("://" in it) it else "https://$it" })
+            val target = when (mode) {
+                1 -> Channels.login(url, user, pass)
+                2 -> url
+                else -> Channels.normalizeUrl(url)
+            }
+            val n = name.trim().ifEmpty { Channels.displayName(target) }
+            problem = a.app.channels.add(n, target)
             busy = false
-            if (problem == null) done(n)
+            if (problem == null) {
+                a.app.toast("Added ${a.app.channels.countInList(n)} channels to $n")
+                done(n)
+            }
         }
     }) {
-        Row(Modifier.padding(22.dp, 6.dp), Arrangement.spacedBy(8.dp)) { Pill("With a link", !login) { login = false }; Pill("With a login", login) { login = true } }
-        Field(url, if (login) "Server address" else "Link from your TV provider", hint = if (login) "http://example.com:8080" else "Paste it here") { url = it }
-        if (login) { Field(user, "Username") { user = it }; Field(pass, "Password", secret = true) { pass = it } }
+        Row(Modifier.padding(22.dp, 6.dp), Arrangement.spacedBy(8.dp)) {
+            Pill("Link", mode == 0) { mode = 0; problem = null }
+            Pill("Login", mode == 1) { mode = 1; problem = null }
+            Pill("File", mode == 2) { mode = 2; problem = null }
+        }
+        when (mode) {
+            2 -> {
+                Line(if (fileLabel.isNotEmpty()) fileLabel else "Choose an .m3u or .m3u8 file", icon = Icons.Playlist, end = { Text("Browse", color = MaterialTheme.colorScheme.primary, fontSize = 14.sp) }) {
+                    a.choosePlaylist { uri, pickedName ->
+                        url = uri.toString()
+                        fileLabel = pickedName ?: Channels.displayName(url)
+                        if (name.isBlank()) name = fileLabel.substringBeforeLast('.')
+                        problem = null
+                    }
+                }
+            }
+            1 -> {
+                Field(url, "Server address", hint = "http://example.com:8080") { url = it; problem = null }
+                Field(user, "Username") { user = it; problem = null }
+                Field(pass, "Password", secret = true) { pass = it; problem = null }
+            }
+            else -> Field(url, "Playlist link (.m3u)", hint = "Paste it here") { url = it; problem = null }
+        }
         Field(name, "Name (you can leave this empty)", type = KeyboardType.Text) { name = it }
-        problem?.let { Text(it, Modifier.padding(22.dp, 10.dp), color = Color(0xFFFF8A80), fontSize = 14.sp, textAlign = TextAlign.Start) }
+        problem?.let { err ->
+            Text(err, Modifier.padding(22.dp, 10.dp), color = Color(0xFFFF8A80), fontSize = 14.sp, textAlign = TextAlign.Start)
+            if (mode == 0 && (Channels.looksLikeSingleStream(url) || "single stream" in err.lowercase())) {
+                TextButton({ val full = Channels.normalizeUrl(url); a.app.channels.rememberLink(full); close(); a.playLink(full) }, Modifier.padding(horizontal = 14.dp)) {
+                    Text("Open as single stream instead")
+                }
+            }
+        }
         Text("Saved only on this phone.", Modifier.padding(22.dp, 10.dp), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

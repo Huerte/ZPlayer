@@ -68,7 +68,10 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
         scope.launch {
             try {
                 if (all.value == null || force) all.value = withContext(Dispatchers.IO) { readAll() }.takeIf { it.isNotEmpty() } ?: all.value
-                val old = (listOf(StreamList("", PUBLIC)) + lists).filter { force || System.currentTimeMillis() - file(it.url).lastModified() > 86_400_000 }
+                val old = (listOf(StreamList("", PUBLIC)) + lists).filter {
+                    val remote = it.url.startsWith("http://") || it.url.startsWith("https://")
+                    remote && (force || System.currentTimeMillis() - file(it.url).lastModified() > 86_400_000)
+                }
                 var fresh = false
                 for (l in old) runCatching { withContext(Dispatchers.IO) { fetch(l.url) } }
                     .onSuccess { fresh = true }.onFailure { problem = if (l.name.isEmpty()) if (all.value.isNullOrEmpty()) "Couldn't load the channels. Check your internet connection." else "Couldn't update the channels. Showing the saved list." else "Couldn't update ${l.name}: ${it.message}" }
@@ -80,17 +83,31 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
     /** Downloads everything again and returns once it is done. */
     suspend fun reload() { load(true); while (loading) kotlinx.coroutines.delay(100) }
 
-    /** Null when it worked. */
-    suspend fun add(name: String, url: String): String? = withContext(Dispatchers.IO) {
+    /** Null when it worked, or a human-readable error message. */
+    suspend fun add(name: String, rawUrl: String): String? = withContext(Dispatchers.IO) {
+        val url = normalizeUrl(rawUrl)
+        val cleanName = name.trim().ifEmpty { displayName(url) }
         runCatching {
-            fetch(url)
-            val n = file(url).bufferedReader().use { parse(it, name).size }
-            if (n == 0) { file(url).delete(); throw IOException("No channels found at this address.") }
+            if (url.startsWith("content://") || url.startsWith("file://")) {
+                copyLocal(Uri.parse(url), file(url))
+            } else {
+                fetch(url)
+            }
+            val target = file(url)
+            val n = target.bufferedReader().use { parse(it, cleanName).size }
+            if (n == 0) {
+                val hint = diagnoseEmpty(target, url)
+                target.delete()
+                throw IOException(hint)
+            }
         }.exceptionOrNull()?.let { return@withContext it.message ?: "Couldn't load this playlist." }
-        val list = readAll(lists.filter { it.url != url && it.name != name } + StreamList(name, url))
-        withContext(Dispatchers.Main) { store(lists.filter { it.url != url && it.name != name } + StreamList(name, url)); all.value = list }
+        val updated = lists.filter { it.url != url && it.name != cleanName } + StreamList(cleanName, url)
+        val list = readAll(updated)
+        withContext(Dispatchers.Main) { store(updated); all.value = list }
         null
     }
+
+    fun countInList(name: String): Int = all.value?.count { it.list == name } ?: 0
 
     fun remove(l: StreamList) { file(l.url).delete(); store(lists - l); all.value = all.value?.filter { it.list != l.name } }
 
@@ -104,25 +121,94 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
         return own.flatMap { l -> file(l.url).takeIf { it.exists() }?.bufferedReader()?.use { parse(it, l.name) }.orEmpty() } + public
     }
 
-    private fun fetch(url: String) {
-        val c = URL(url).openConnection() as HttpURLConnection
-        val part = File(dir, "${file(url).name}.part")
+    private fun copyLocal(uri: Uri, dest: File) {
+        val part = File(dir, "${dest.name}.part")
         try {
-            c.connectTimeout = 20_000; c.readTimeout = 60_000
-            c.setRequestProperty("User-Agent", "ZPlayer/1.0")
-            val code = try { c.responseCode } catch (e: IOException) { throw IOException("Couldn't connect. Check the address and your internet connection.") }
-            if (code == 401 || code == 403) throw IOException("The server refused the login.")
-            if (code != 200) throw IOException("The server answered with error $code.")
-            c.inputStream.use { i -> part.outputStream().use { o ->
+            val input = if (uri.scheme == "file") File(uri.path ?: throw IOException("Invalid file path.")).inputStream()
+            else context.contentResolver.openInputStream(uri) ?: throw IOException("Couldn't open this file.")
+            input.use { i -> part.outputStream().use { o ->
                 val b = ByteArray(65536); var total = 0L
-                while (true) { val n = i.read(b); if (n < 0) break; total += n; if (total > 150_000_000) throw IOException("This playlist is too large."); o.write(b, 0, n) }
+                while (true) {
+                    val n = i.read(b); if (n < 0) break; total += n
+                    if (total > 150_000_000) throw IOException("This playlist is too large.")
+                    o.write(b, 0, n)
+                }
             } }
-            if (!part.renameTo(file(url))) throw IOException("Couldn't save the playlist.")
-        } finally { c.disconnect(); part.delete() }
+            if (!part.renameTo(dest)) throw IOException("Couldn't save the playlist.")
+        } finally { part.delete() }
+    }
+
+    private fun fetch(url: String) {
+        val part = File(dir, "${file(url).name}.part")
+        var currentUrl = url
+        var redirects = 0
+        try {
+            while (true) {
+                val c = URL(currentUrl).openConnection() as HttpURLConnection
+                try {
+                    c.instanceFollowRedirects = false
+                    c.connectTimeout = 20_000; c.readTimeout = 60_000
+                    c.setRequestProperty("User-Agent", "ZPlayer/1.0")
+                    val code = try { c.responseCode } catch (e: IOException) { throw IOException("Couldn't connect. Check the address and your internet connection.") }
+                    if (code in 301..308 && code != 304) {
+                        val next = c.getHeaderField("Location")?.takeIf { it.isNotBlank() } ?: throw IOException("The server redirected to an empty address.")
+                        if (++redirects > 5) throw IOException("Too many redirects from this address.")
+                        currentUrl = URL(URL(currentUrl), next).toString()
+                        continue
+                    }
+                    if (code == 401 || code == 403) throw IOException("The server refused access (error $code).")
+                    if (code != 200) throw IOException("The server answered with error $code.")
+                    c.inputStream.use { i -> part.outputStream().use { o ->
+                        val b = ByteArray(65536); var total = 0L
+                        while (true) { val n = i.read(b); if (n < 0) break; total += n; if (total > 150_000_000) throw IOException("This playlist is too large."); o.write(b, 0, n) }
+                    } }
+                    if (!part.renameTo(file(url))) throw IOException("Couldn't save the playlist.")
+                    return
+                } finally { c.disconnect() }
+            }
+        } finally { part.delete() }
+    }
+
+    private fun diagnoseEmpty(f: File, url: String): String {
+        val head = runCatching {
+            f.bufferedReader().use { r -> buildString { repeat(20) { val l = r.readLine() ?: return@buildString; append(l).append('\n') } } }
+        }.getOrDefault("").trimStart('\uFEFF').trim()
+        val lower = head.lowercase()
+        val path = url.substringBefore('?').lowercase()
+        return when {
+            "#ext-x-stream-inf" in lower || "#ext-x-targetduration" in lower || path.endsWith(".m3u8") || path.endsWith(".ts") || path.endsWith(".mpd") ->
+                "This is a single stream, not a channel list. Use Open stream below to play it."
+            lower.startsWith("<!doctype") || lower.startsWith("<html") || "<html" in lower ->
+                "This address returned a webpage, not an M3U playlist. Use the raw .m3u file link."
+            else -> "No channels found in this playlist."
+        }
     }
 
     companion object {
         const val PUBLIC = "https://iptv-org.github.io/iptv/index.m3u"
+
+        /** Normalizes pasted URLs, including rewriting GitHub blob pages to raw file URLs. */
+        fun normalizeUrl(raw: String): String {
+            val trimmed = raw.trim().trim('"', '\'')
+            val withScheme = when {
+                "://" in trimmed -> trimmed
+                trimmed.startsWith("/") -> "file://$trimmed"
+                else -> "https://$trimmed"
+            }
+            val gh = Regex("""^https?://github\.com/([^/]+)/([^/]+)/blob/(.+)$""").find(withScheme)
+            return if (gh != null) "https://raw.githubusercontent.com/${gh.groupValues[1]}/${gh.groupValues[2]}/${gh.groupValues[3]}" else withScheme
+        }
+
+        fun displayName(url: String): String = when {
+            url.startsWith("content://") || url.startsWith("file://") ->
+                Uri.parse(url).lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.')?.ifEmpty { "My list" } ?: "My list"
+            else -> url.substringAfter("://").substringBefore('/').substringBefore(':').ifEmpty { "My list" }
+        }
+
+        fun looksLikeSingleStream(raw: String): Boolean {
+            val p = raw.trim().substringBefore('?').substringBefore('#').lowercase()
+            return p.endsWith(".m3u8") || p.endsWith(".ts") || p.endsWith(".mpd") || p.endsWith(".mp4") || p.endsWith(".mkv")
+        }
 
         /** The playlist address of an IPTV account (Xtream login). */
         fun login(server: String, user: String, password: String): String {
@@ -142,11 +228,12 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
             var group = ""
             val headers = HashMap<String, String>()
             for (raw in r.lineSequence()) {
-                val l = raw.trim()
+                val l = raw.trimStart('\uFEFF').trim()
                 when {
-                    l.startsWith("#EXTINF") -> {
+                    l.startsWith("#EXTINF", ignoreCase = true) -> {
                         at = attribute.findAll(l).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
-                        name = l.substring(l.indexOf(',', l.lastIndexOf('"').coerceAtLeast(0)) + 1).trim()
+                        val comma = l.indexOf(',', l.lastIndexOf('"').coerceAtLeast(0))
+                        name = if (comma >= 0) l.substring(comma + 1).trim() else ""
                         group = at["group-title"].orEmpty()
                         headers.clear()
                     }

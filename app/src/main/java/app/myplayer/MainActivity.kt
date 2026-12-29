@@ -35,6 +35,17 @@ class MainActivity : ComponentActivity() {
     val nav = Nav()
 
     private val ask = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refreshAccess() }
+    private var onPlaylistPicked: ((Uri, String?) -> Unit)? = null
+    private val pickPlaylist = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val cb = onPlaylistPicked; onPlaylistPicked = null
+        if (uri != null && cb != null) {
+            val name = runCatching {
+                contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
+            }.getOrNull()
+            cb(uri, name)
+        }
+    }
     private val pick = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) startActivity(Intent(this, PlayerActivity::class.java).setAction(Intent.ACTION_VIEW).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
     }
@@ -97,6 +108,11 @@ class MainActivity : ComponentActivity() {
     fun openLink(url: String) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure { app.toast("No browser found") } }
 
     fun openFile() = pick.launch(arrayOf("video/*", "audio/*", "application/*"))
+
+    fun choosePlaylist(onPicked: (Uri, String?) -> Unit) {
+        onPlaylistPicked = onPicked
+        pickPlaylist.launch(arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "application/x-mpegurl", "text/plain", "*/*"))
+    }
 
     fun playVideo(list: List<Media>, at: Int) {
         app.hub.play(list, at)

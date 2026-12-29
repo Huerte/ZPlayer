@@ -637,24 +637,39 @@ private fun MorePanel(a: PlayerActivity, look: Look, levels: Levels, back: () ->
 private fun SubtitlePanel(a: PlayerActivity, back: () -> Unit, open: (String) -> Unit, leave: (String) -> Unit) {
     val hub = a.hub
     val scope = rememberCoroutineScope()
+    val live = hub.current?.live == true
     val name = hub.external?.name ?: hub.textTracks.find { it.selected }?.name
     val first = hub.subtitlesFound.firstOrNull()
     Panel("Subtitle", back, end = {
-        Knob(name != null, Modifier.clickable { when {
-            name != null -> hub.selectText(null)
-            first != null -> scope.launch { hub.loadSubtitle(android.net.Uri.fromFile(first)) }
-            hub.textTracks.isNotEmpty() -> hub.selectText(hub.textTracks[0].id)
-            else -> open("online")
-        } })
+        if (!live || hub.textTracks.isNotEmpty()) {
+            Knob(name != null, Modifier.clickable { when {
+                name != null -> hub.selectText(null)
+                first != null && !live -> scope.launch { hub.loadSubtitle(android.net.Uri.fromFile(first)) }
+                hub.textTracks.isNotEmpty() -> hub.selectText(hub.textTracks[0].id)
+                !live -> open("online")
+            } })
+        }
     }) {
-        Line("Current subtitle", name ?: "None", end = { Arrow() }) { open("subselect") }
-        Rule()
-        Line("Open file", end = { Arrow() }) { if (a.app.files.canWrite()) open("subfiles") else { leave(""); a.chooseSubtitle() } }
-        Line("Online download") { open("online") }
-        Rule()
-        Line("Subtitle style") { open("substyle") }
-        Line("Subtitle delay", if (hub.subtitleDelay != 0L) seconds(hub.subtitleDelay) else null) { leave("delay") }
-        SyncLine(hub)
+        if (live) {
+            if (hub.textTracks.isEmpty()) {
+                Text("No subtitle tracks in this live broadcast.", Modifier.padding(16.dp, 14.dp, 16.dp, 6.dp), fontSize = 15.sp)
+                Text("Live channels that show text usually burn captions directly into the video, so the player cannot toggle or style them.", Modifier.padding(16.dp, 0.dp, 16.dp, 14.dp), fontSize = 13.sp, color = Color(0x99FFFFFF))
+            } else {
+                Line("Current subtitle", name ?: "None", end = { Arrow() }) { open("subselect") }
+                Rule()
+                Line("Subtitle style") { open("substyle") }
+                Line("Subtitle delay", if (hub.subtitleDelay != 0L) seconds(hub.subtitleDelay) else null) { leave("delay") }
+            }
+        } else {
+            Line("Current subtitle", name ?: "None", end = { Arrow() }) { open("subselect") }
+            Rule()
+            Line("Open file", end = { Arrow() }) { if (a.app.files.canWrite()) open("subfiles") else { leave(""); a.chooseSubtitle() } }
+            Line("Online download") { open("online") }
+            Rule()
+            Line("Subtitle style") { open("substyle") }
+            Line("Subtitle delay", if (hub.subtitleDelay != 0L) seconds(hub.subtitleDelay) else null) { leave("delay") }
+            SyncLine(hub)
+        }
     }
 }
 
@@ -689,6 +704,10 @@ private fun synced(t: app.myplayer.sync.Timing): String {
 private fun SelectPanel(a: PlayerActivity, back: () -> Unit) = Panel("Select subtitle", back) {
     val hub = a.hub
     val scope = rememberCoroutineScope()
+    if (hub.current?.live == true && hub.textTracks.isEmpty()) {
+        Text("No subtitle tracks in this broadcast.", Modifier.padding(16.dp, 14.dp), fontSize = 14.sp, color = Color(0x99FFFFFF))
+        return@Panel
+    }
     val files = hub.subtitlesFound
     val external = hub.external
     val names = listOf("None") + hub.textTracks.map { it.name } + files.map { it.name } + listOfNotNull(external?.name?.takeIf { n -> files.none { it.name == n } && hub.textTracks.none { it.name == n } })
