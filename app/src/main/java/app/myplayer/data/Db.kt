@@ -20,7 +20,21 @@ data class TrashItem(val id: Long, val path: String, val original: String, val s
 /** All persistent state except simple settings. Every write bumps [version] so screens can reload. */
 class Db(context: Context, name: String? = "player.db") : SQLiteOpenHelper(context, name, null, 1) {
     val version = MutableStateFlow(0)
-    private fun changed() { version.value++ }
+    @Volatile private var progressCache: Map<String, Progress>? = null
+    @Volatile private var hiddenCache: Set<String>? = null
+    private var cleanedAudio = false
+
+    private fun changed() {
+        progressCache = null
+        hiddenCache = null
+        version.value++
+    }
+
+    private fun dropLegacyAudioProgress() {
+        if (cleanedAudio) return
+        cleanedAudio = true
+        runCatching { writableDatabase.execSQL("DELETE FROM progress WHERE audio=1") }
+    }
 
     override fun onConfigure(db: SQLiteDatabase) { db.enableWriteAheadLogging() }
 
@@ -47,10 +61,21 @@ class Db(context: Context, name: String? = "player.db") : SQLiteOpenHelper(conte
 
     // Progress and history
     private fun progress(c: Cursor) = Progress(c.getString(0), c.getString(1), c.getString(2), c.getLong(3), c.getLong(4), c.getLong(5), c.getInt(6) == 1)
-    fun progress(key: String) = query("SELECT * FROM progress WHERE key=?", key, map = ::progress).firstOrNull()
-    fun allProgress() = query("SELECT * FROM progress", map = ::progress).associateBy { it.key }
-    fun history() = query("SELECT * FROM progress ORDER BY time DESC LIMIT 500", map = ::progress)
-    fun saveProgress(p: Progress) = exec("REPLACE INTO progress VALUES(?,?,?,?,?,?,?)", p.key, p.uri, p.title, p.position, p.duration, p.time, if (p.audio) 1 else 0)
+    fun progress(key: String): Progress? { dropLegacyAudioProgress(); return cachedProgress()[key] }
+    fun allProgress(): Map<String, Progress> = cachedProgress()
+    fun cachedProgress(): Map<String, Progress> {
+        dropLegacyAudioProgress()
+        progressCache?.let { return it }
+        return query("SELECT * FROM progress WHERE audio=0", map = ::progress).associateBy { it.key }.also { progressCache = it }
+    }
+    fun history(): List<Progress> {
+        dropLegacyAudioProgress()
+        return query("SELECT * FROM progress WHERE audio=0 ORDER BY time DESC LIMIT 500", map = ::progress)
+    }
+    fun saveProgress(p: Progress) {
+        if (p.audio) return
+        exec("REPLACE INTO progress VALUES(?,?,?,?,?,?,0)", p.key, p.uri, p.title, p.position, p.duration, p.time)
+    }
     fun removeProgress(key: String) = exec("DELETE FROM progress WHERE key=?", key)
     fun clearHistory() { writableDatabase.execSQL("DELETE FROM progress"); changed() }
 
@@ -89,7 +114,10 @@ class Db(context: Context, name: String? = "player.db") : SQLiteOpenHelper(conte
     fun isFavorite(path: String) = path in playlistPaths(FAVORITES)
 
     // Hidden folders
-    fun hidden() = query("SELECT path FROM hidden") { it.getString(0) }.toSet()
+    fun hidden(): Set<String> {
+        hiddenCache?.let { return it }
+        return query("SELECT path FROM hidden") { it.getString(0) }.toSet().also { hiddenCache = it }
+    }
     fun setHidden(path: String, hide: Boolean) = if (hide) exec("INSERT OR IGNORE INTO hidden VALUES(?)", path) else exec("DELETE FROM hidden WHERE path=?", path)
 
     // Trash

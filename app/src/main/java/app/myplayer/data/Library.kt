@@ -69,9 +69,13 @@ data class Folder(val path: String, val items: List<Media>) {
 class Library(private val context: Context, private val prefs: Prefs, scope: CoroutineScope) {
     val videos = MutableStateFlow<List<Media>?>(null)
     val music = MutableStateFlow<List<Media>?>(null)
+    val subBadges = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     /** How often the lists were read. */
     val loads = MutableStateFlow(0)
     private val requests = Channel<Unit>(Channel.CONFLATED)
+    private data class SortCache(val source: List<Media>, val sort: Int, val desc: Boolean, val out: List<Media>)
+    @Volatile private var videoSortCache: SortCache? = null
+    @Volatile private var musicSortCache: SortCache? = null
 
     init {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -81,12 +85,26 @@ class Library(private val context: Context, private val prefs: Prefs, scope: Cor
         scope.launch(Dispatchers.IO) {
             for (r in requests) {
                 val all = runCatching { load() }.getOrDefault(emptyList())
-                videos.value = all.filter { !it.audio }
-                music.value = all.filter { it.audio }
+                val vids = all.filter { !it.audio }
+                val mus = all.filter { it.audio }
+                subBadges.value = scanSubBadges(vids)
+                sorted(vids)
+                sorted(mus)
+                videos.value = vids
+                music.value = mus
                 loads.value++
                 runCatching { findMissed(all) }
                 delay(1500) // many files changing at once cause one reload, not hundreds
             }
+        }
+    }
+
+    private fun scanSubBadges(vids: List<Media>): Map<String, List<String>> {
+        val byFolder = vids.map { it.folder }.distinct().associateWith { d ->
+            runCatching { File(d).list().orEmpty().filter { it.substringAfterLast('.').lowercase() in SUB_EXT } }.getOrDefault(emptyList())
+        }
+        return vids.associate { m ->
+            m.path to byFolder[m.folder].orEmpty().filter { it.startsWith(m.title, true) }.map { it.substringAfterLast('.').uppercase() }.distinct().take(3)
         }
     }
 
@@ -180,16 +198,26 @@ class Library(private val context: Context, private val prefs: Prefs, scope: Cor
     }
 
     fun sorted(list: List<Media>): List<Media> {
-        val by: Comparator<Media> = when (prefs.sort) {
+        if (list.isEmpty()) return list
+        val s = prefs.sort
+        val d = prefs.sortDesc
+        val audio = list[0].audio
+        val hit = (if (audio) musicSortCache else videoSortCache)?.takeIf { it.source === list && it.sort == s && it.desc == d }
+        if (hit != null) return hit.out
+        val by: Comparator<Media> = when (s) {
             0 -> Comparator { a, b -> natural(a.name, b.name) }
             2 -> compareBy { it.size }
             3 -> compareBy { it.duration }
             else -> compareBy { it.date }
         }
-        return list.sortedWith(if (prefs.sortDesc) by.reversed() else by)
+        val res = list.sortedWith(if (d) by.reversed() else by)
+        val entry = SortCache(list, s, d, res)
+        if (audio) musicSortCache = entry else videoSortCache = entry
+        return res
     }
 
     companion object {
+        private val SUB_EXT = setOf("srt", "vtt", "ass", "ssa", "smi", "sub")
         val VIDEO_EXT = listOf("mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "ts", "m2ts", "mts", "3gp", "3g2", "mpg", "mpeg", "m4v", "f4v", "vob", "rm", "rmvb", "asf", "divx", "ogv", "mxf", "dv", "wtv", "amv")
 
         val AUDIO_EXT = setOf("mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "ape", "alac", "aif", "aiff", "mka", "m4b", "mp2", "ac3", "dsf", "wv")

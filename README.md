@@ -26,10 +26,10 @@
 
 | | |
 |---|---|
-| **Video** | Plays most formats, with swipes for volume, brightness and skipping, plus speed, filters and an equalizer |
+| **Video** | Plays most formats, with swipes for volume, brightness and skipping, `Original` / `Fill` / `Stretch` / `1:1` aspect ratios, speed, filters and an equalizer |
 | **Subtitles** | From your phone or downloaded online, with timing you can adjust while watching. Auto-sync fits them to the speech, even when scenes were cut from the video. Drag them to move them, pinch to resize |
 | **Music** | A queue you can reorder, playlists, and lyrics that follow the song. Covers, favorites and repeat are in the notification and on the lock screen |
-| **Network Stream** | Public channels you can search, plus your own playlists |
+| **Network Stream** | Public channels you can search and filter, plus your own `.m3u` / `.m3u8` playlists from a link, a local file, or an Xtream login, with list renaming |
 | **Cast to TV** | Change subtitles and their timing without restarting the video |
 | **Files** | Favorites with filters and search, private folder, trash, history, and a Movies list that picks out your films |
 
@@ -56,7 +56,7 @@ It needs Android 8 or newer on a 64-bit ARM phone, which is most phones.
 - Auto-sync is the last item in the subtitle drawer. It listens to the whole video on your phone, which takes from half a minute to a minute or so for a film, and you can keep watching meanwhile. Nothing is sent anywhere. It works for videos stored on the phone and needs speech to go by, so a film with little talking may not match.
 - Online subtitles work right away, with no account or key. They come from OpenSubtitles.com and SubSource.
 - Casting works with TVs that have Chromecast or Google TV built in. It was tested on a Sharp Android TV.
-- Channels come from the public list of [iptv-org](https://github.com/iptv-org/iptv). ZPlayer hosts no video, and some channels are offline or blocked in some countries. Watch only what you have the right to watch.
+- Channels come from the public list of [iptv-org](https://github.com/iptv-org/iptv), and you can add your own `.m3u` / `.m3u8` playlists by URL, local file, or Xtream server login. ZPlayer hosts no video, and some channels are offline or blocked in some countries. Live broadcast subtitles can be toggled when embedded as separate tracks; captions burned into the video stream cannot be turned off. Watch only what you have the right to watch.
 
 ## Build it yourself
 

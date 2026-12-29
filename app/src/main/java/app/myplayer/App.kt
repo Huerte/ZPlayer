@@ -58,7 +58,10 @@ class App : Application() {
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) = Unit
             override fun onActivityDestroyed(a: Activity) = Unit
         })
-        scope.launch(Dispatchers.IO) { runCatching { files.purgeOldTrash() } }
+        scope.launch(Dispatchers.IO) {
+            runCatching { db.cachedProgress(); db.hidden() }
+            runCatching { files.purgeOldTrash() }
+        }
         // Thumbnails are made ahead of time, so the lists don't have to wait for them.
         scope.launch {
             library.loads.collectLatest {

@@ -71,6 +71,7 @@ class PlayerActivity : ComponentActivity() {
         host.onWindow = hub::setWindow
         ContextCompat.registerReceiver(this, pipButtons, IntentFilter(PIP), ContextCompat.RECEIVER_NOT_EXPORTED)
         if (savedInstanceState == null) handle(intent)
+        requestedOrientation = orientation()
         setContent {
             MyTheme(if (app.prefs.theme in listOf(2, 3, 9)) 0 else app.prefs.theme) {
                 LaunchedEffect(hub.onVlc, hub.tv == null) { engineChanged() }
@@ -83,7 +84,7 @@ class PlayerActivity : ComponentActivity() {
                 LaunchedEffect(hub.current?.uri?.scheme) {
                     if (hub.current?.uri?.scheme == "vault") window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
-                LaunchedEffect(hub.videoWidth, hub.videoHeight, app.prefs.rotation, app.prefs.landscapeFlip, hub.tv == null) { requestedOrientation = orientation() }
+                LaunchedEffect(hub.current?.key, hub.videoWidth, hub.videoHeight, app.prefs.rotation, app.prefs.landscapeFlip, hub.tv == null) { requestedOrientation = orientation() }
                 androidx.activity.compose.BackHandler { leave() }
                 PlayerScreen(this)
             }
@@ -98,7 +99,7 @@ class PlayerActivity : ComponentActivity() {
         return true
     }
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handle(intent) }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handle(intent); requestedOrientation = orientation() }
 
     private fun handle(i: Intent) {
         @Suppress("DEPRECATION")
@@ -155,7 +156,15 @@ class PlayerActivity : ComponentActivity() {
             1 -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
             2 -> land
             3 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            else -> if (hub.videoWidth == 0) requestedOrientation else if (hub.videoWidth >= hub.videoHeight) land else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            else -> {
+                val w = hub.videoWidth.takeIf { it > 0 } ?: hub.current?.width ?: 0
+                val h = hub.videoHeight.takeIf { it > 0 } ?: hub.current?.height ?: 0
+                when {
+                    w > 0 && h > 0 -> if (w >= h) land else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    hub.current?.live == true -> land
+                    else -> requestedOrientation
+                }
+            }
         }
     }
 

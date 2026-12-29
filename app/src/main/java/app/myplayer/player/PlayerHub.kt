@@ -259,7 +259,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
             external = null
             subtitlesFound = emptyList()
             audioTracks = emptyList(); textTracks = emptyList()
-            videoWidth = 0; videoHeight = 0
+            videoWidth = m.width; videoHeight = m.height
             loopA = -1; loopB = -1
             setDelays(0, 0)
             resumePrompt = null; resumedFrom = null
@@ -267,10 +267,9 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         }
         var at = from ?: 0
         var go = start
-        if (from == null) {
+        if (from == null && !m.audio) {
             val saved = db.progress(m.key)
-            // Songs start over; only long audio is worth resuming.
-            val worth = saved != null && !m.live && !saved.finished && saved.position > 3000 && (!m.audio || saved.duration > 600_000)
+            val worth = saved != null && !m.live && !saved.finished && saved.position > 3000
             if (worth) when (prefs.resumeMode) {
                 0 -> { at = saved!!.position; if (at > 10_000) resumedFrom = at }
                 1 -> { at = saved!!.position; resumePrompt = at; go = false }
@@ -491,7 +490,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     fun saveProgress() {
         lastSave = SystemClock.elapsedRealtime()
         val m = current ?: return
-        if (!prefs.saveHistory || resumePrompt != null || player.playbackState == Player.STATE_IDLE) return
+        if (m.audio || !prefs.saveHistory || resumePrompt != null || player.playbackState == Player.STATE_IDLE) return
         val private = m.uri.scheme == "vault"
         val length = duration
         val at = if (isLive()) 0 else if (ended && length > 0) length else player.currentPosition

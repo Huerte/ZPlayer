@@ -158,8 +158,13 @@ fun AccessScreen(a: MainActivity) = Column(Modifier.fillMaxSize().padding(32.dp)
 @Composable
 private fun HomeScreen(a: MainActivity) {
     val music = a.app.prefs.showMusic
+    val tabs = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     Column {
-        Box(Modifier.weight(1f)) { when (a.nav.tab) { 0 -> VideoHome(a); 1 -> MusicHome(a); else -> PlaylistHome(a) } }
+        Box(Modifier.weight(1f)) {
+            tabs.SaveableStateProvider(a.nav.tab) {
+                when (a.nav.tab) { 0 -> VideoHome(a); 1 -> MusicHome(a); else -> PlaylistHome(a) }
+            }
+        }
         MiniPlayer(a)
         Row(Modifier.fillMaxWidth().height(tall(56))) {
             listOf(Triple(0, "Video", Icons.Clapper), Triple(1, "Music", Icons.Music), Triple(2, "Playlist", Icons.Playlist)).filter { music || it.first != 1 }.forEach { (i, n, icon) ->
@@ -179,7 +184,7 @@ private fun VideoHome(a: MainActivity) {
     val all by app.library.videos.collectAsState()
     val version by app.db.version.collectAsState()
     val hidden = remember(version) { app.db.hidden() }
-    val list = remember(all, hidden) { all?.filter { it.folder !in hidden } }
+    val list = remember(all, hidden) { all?.let { l -> if (hidden.isEmpty()) l else l.filter { it.folder !in hidden } } }
     val folders = app.prefs.folderView
     var sorting by remember { mutableStateOf(false) }
     if (sorting) SortDialog(app, folders) { sorting = false }
@@ -197,9 +202,7 @@ private fun VideoHome(a: MainActivity) {
                 Triple("Buy me a coffee", Icons.Coffee) { a.openLink(COFFEE) },
             ))
         }
-        val sortedVideos by produceState<List<Media>>(emptyList(), list, app.prefs.sort, app.prefs.sortDesc) {
-            value = list?.let { l -> withContext(Dispatchers.Default) { app.library.sorted(l) } }.orEmpty()
-        }
+        val sortedVideos = remember(list, app.prefs.sort, app.prefs.sortDesc) { list?.let(app.library::sorted).orEmpty() }
         val folderCount = remember(list) { list?.let { Library.folders(it).size } ?: 0 }
         val totalSize = remember(list) { list?.let { bytes(it.sumOf { m -> m.size }) } }
         val head: @Composable () -> Unit = {
@@ -372,9 +375,7 @@ fun MediaScreen(a: MainActivity, title: String, items: List<Media>, empty: Strin
         Pull(Modifier.weight(1f), a.app.library::reload) {
             if (items.isEmpty()) Empty(empty ?: if (audio) "No music" else "No Video", pull = true)
             else {
-                val sortedItems by produceState(items, items, a.app.prefs.sort, a.app.prefs.sortDesc) {
-                    value = withContext(Dispatchers.Default) { a.app.library.sorted(items) }
-                }
+                val sortedItems = remember(items, a.app.prefs.sort, a.app.prefs.sortDesc) { a.app.library.sorted(items) }
                 val totalSize = remember(items) { bytes(items.sumOf { it.size }) }
                 MediaList(a, sortedItems) {
                     Text("${items.size} ${if (audio) "SONGS" else "VIDEOS"}     $totalSize", Modifier.padding(16.dp, 8.dp, 16.dp, 0.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -392,17 +393,8 @@ fun MediaScreen(a: MainActivity, title: String, items: List<Media>, empty: Strin
 fun MediaList(a: MainActivity, items: List<Media>, playlist: Long? = null, cover: Boolean = false, header: (@Composable () -> Unit)? = null) {
     val app = a.app
     val version by app.db.version.collectAsState()
-    val progress by produceState(emptyMap<String, Progress>(), version) { value = withContext(Dispatchers.IO) { app.db.allProgress() } }
-    val formatsByPath by produceState(emptyMap<String, List<String>>(), items, cover) {
-        if (cover || items.none { it.audio }) value = withContext(Dispatchers.IO) {
-            val byFolder = items.filter { !it.audio }.map { it.folder }.distinct().associateWith { d ->
-                runCatching { java.io.File(d).list().orEmpty().filter { it.substringAfterLast('.').lowercase() in SUB_BADGES } }.getOrDefault(emptyList())
-            }
-            items.filter { !it.audio }.associate { m ->
-                m.path to byFolder[m.folder].orEmpty().filter { it.startsWith(m.title, true) }.map { it.substringAfterLast('.').uppercase() }.distinct().take(3)
-            }
-        } else value = emptyMap()
-    }
+    val progress = remember(version) { app.db.cachedProgress() }
+    val formatsByPath by app.library.subBadges.collectAsState()
     var chosen by remember { mutableStateOf(setOf<String>()) }
     LaunchedEffect(a.nav.selecting) { if (!a.nav.selecting) chosen = emptySet() }
     var menu by remember { mutableStateOf<List<Media>?>(null) }
@@ -431,7 +423,7 @@ fun MediaList(a: MainActivity, items: List<Media>, playlist: Long? = null, cover
                         if (!selecting) Icon(Icons.More, "More about ${m.name}", Modifier.size(22.dp).clickable { menu = listOf(m) }, MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (isNew(m, progress[m.key])) NewBadge(Modifier.padding(end = 4.dp))
+                        if (!m.audio && isNew(m, progress[m.key])) NewBadge(Modifier.padding(end = 4.dp))
                         formatsByPath[m.path].orEmpty().take(1).forEach { FormatBadge(it) }
                         if (m.audio) Text(songLine(m), Modifier.weight(1f).padding(end = 6.dp), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant) else Spacer(Modifier.weight(1f))
                         Text(if (if (cover) app.prefs.listSort == 3 else app.prefs.sort == 2) bytes(m.size) else shortDate(m.date), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -463,16 +455,16 @@ fun MediaRow(a: MainActivity, m: Media, p: Progress?, selected: Boolean?, format
         m.audio && !cover -> Row(touch.height(tall(64)).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(m.label, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = ink)
-                Text(listOf(if (p != null && p.duration > 0) "${time(p.position)}/${time(p.duration)}" else time(m.duration), m.artist).filter { it.isNotEmpty() }.joinToString(" · "), Modifier.padding(top = 1.dp), fontSize = 12.sp, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(listOf(time(m.duration), m.artist).filter { it.isNotEmpty() }.joinToString(" · "), Modifier.padding(top = 1.dp), fontSize = 12.sp, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Column(horizontalAlignment = Alignment.End) { End(Modifier.height(30.dp)); Text(side, Modifier.padding(end = 16.dp), fontSize = 10.sp, lineHeight = 13.sp, color = scheme.onSurfaceVariant) }
         }
         a.app.prefs.layout == 2 -> Column(touch) {
             Row(Modifier.padding(start = 16.dp, top = 12.dp)) { Text(m.label, Modifier.weight(1f).padding(top = 4.dp), fontSize = 14.sp, lineHeight = 19.sp, color = ink); End(Modifier.height(30.dp)) }
             Row(Modifier.padding(start = 16.dp, end = 22.dp, top = 6.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (isNew(m, p)) NewBadge(Modifier.padding(end = 4.dp))
+                if (!m.audio && isNew(m, p)) NewBadge(Modifier.padding(end = 4.dp))
                 formats.forEach { FormatBadge(it, Modifier.padding(end = 4.dp)) }
-                if (p != null && p.duration > 0) LinearProgressIndicator({ (p.position.toFloat() / p.duration).coerceIn(0f, 1f) }, Modifier.width(120.dp).height(3.dp).padding(end = 8.dp), trackColor = Color(0x4D979797), drawStopIndicator = {})
+                if (!m.audio && p != null && p.duration > 0) LinearProgressIndicator({ (p.position.toFloat() / p.duration).coerceIn(0f, 1f) }, Modifier.width(120.dp).height(3.dp).padding(end = 8.dp), trackColor = Color(0x4D979797), drawStopIndicator = {})
                 Text(if (m.audio) songLine(m) else time(m.duration), Modifier.weight(1f).padding(end = 8.dp), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = scheme.onSurfaceVariant)
                 Text(side, fontSize = 13.sp, color = scheme.onSurfaceVariant)
             }
@@ -483,7 +475,7 @@ fun MediaRow(a: MainActivity, m: Media, p: Progress?, selected: Boolean?, format
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 Row(Modifier.weight(1f)) { Text(m.label, Modifier.weight(1f).padding(top = 1.dp), fontSize = 14.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = ink); End(Modifier.height(26.dp)) }
                 Row(Modifier.padding(end = 22.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (isNew(m, p)) NewBadge(Modifier.padding(end = 4.dp))
+                    if (!m.audio && isNew(m, p)) NewBadge(Modifier.padding(end = 4.dp))
                     formats.forEach { FormatBadge(it, Modifier.padding(end = 4.dp)) }
                     if (m.audio) Text(songLine(m), Modifier.weight(1f).padding(end = 8.dp), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = scheme.onSurfaceVariant) else Spacer(Modifier.weight(1f))
                     Text(side, fontSize = 13.sp, color = scheme.onSurfaceVariant)
@@ -502,7 +494,7 @@ fun Picture(m: Media, p: Progress?, modifier: Modifier, play: Boolean = false) {
         if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Icon(if (m.audio) Icons.Music else Icons.Clapper, null, Modifier.fillMaxSize(0.4f), LocalContentColor.current.copy(alpha = 0.3f))
         if (!m.audio && m.duration > 0) Tag(time(m.duration), Modifier.align(Alignment.BottomEnd).padding(end = 2.dp, bottom = 4.dp), play)
-        if (p != null && p.duration > 0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x66979797))) { Box(Modifier.fillMaxWidth((p.position.toFloat() / p.duration).coerceIn(0f, 1f)).fillMaxHeight().background(MaterialTheme.colorScheme.primary)) }
+        if (!m.audio && p != null && p.duration > 0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x66979797))) { Box(Modifier.fillMaxWidth((p.position.toFloat() / p.duration).coerceIn(0f, 1f)).fillMaxHeight().background(MaterialTheme.colorScheme.primary)) }
     }
 }
 
@@ -684,7 +676,7 @@ private fun MusicHome(a: MainActivity) {
     val app = a.app
     val all by app.library.music.collectAsState()
     val version by app.db.version.collectAsState()
-    val list = remember(all, version) { val h = app.db.hidden(); all?.filter { it.folder !in h } }
+    val list = remember(all, version) { val h = app.db.hidden(); all?.let { l -> if (h.isEmpty()) l else l.filter { it.folder !in h } } }
     var sorting by remember { mutableStateOf(false) }
     val state = rememberPagerState { 4 }
     val scope = rememberCoroutineScope()
@@ -698,9 +690,7 @@ private fun MusicHome(a: MainActivity) {
         else HorizontalPager(state, Modifier.weight(1f), userScrollEnabled = !a.nav.selecting) { page -> Pull(Modifier.fillMaxSize(), app.library::reload) {
             when (page) {
                 0 -> if (list.isEmpty()) Empty("No music. Short sounds are hidden in Settings.", pull = true) else {
-                    val s by produceState(list, list, app.prefs.sort, app.prefs.sortDesc) {
-                        value = withContext(Dispatchers.Default) { app.library.sorted(list) }
-                    }
+                    val s = remember(list, app.prefs.sort, app.prefs.sortDesc) { app.library.sorted(list) }
                     MediaList(a, s) {
                         Row(Modifier.fillMaxWidth().clickable { a.playMusic(s, 0) }.padding(16.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(24.dp).background(MaterialTheme.colorScheme.primary, CircleShape), Alignment.Center) { Icon(Icons.Play, null, Modifier.size(15.dp), MaterialTheme.colorScheme.background) }
@@ -863,7 +853,7 @@ private fun SearchScreen(a: MainActivity) {
 private fun HistoryScreen(a: MainActivity) {
     val app = a.app
     val version by app.db.version.collectAsState()
-    val items = remember(version) { app.db.history().filter { !it.uri.startsWith("vault") && (!it.audio || it.duration > 600_000) } }
+    val items = remember(version) { app.db.history().filter { !it.uri.startsWith("vault") } }
     var clear by remember { mutableStateOf(false) }
     Column {
         Bar("History", a.nav::back) { if (items.isNotEmpty()) Btn(Icons.Trash, "Clear history") { clear = true } }

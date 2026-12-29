@@ -191,7 +191,7 @@ fun ChannelsScreen(a: MainActivity) {
         val now = shown
         Pull(Modifier.weight(1f).fillMaxWidth(), lib::reload) {
             when {
-                now == null -> SkeletonList(12, 72.dp, 46.dp)
+                all == null || now == null -> SkeletonList(12, 72.dp, 46.dp)
                 now.flat.isEmpty() -> when {
                     searching -> Empty("No channel called \"$text\".")
                     tab == 1 -> Empty("Tap the heart next to a channel to keep it here.", pull = true)
