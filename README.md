@@ -10,7 +10,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
 </p>
 
-<p align="center"><img src="docs/images/hero.png" alt="ZPlayer on Android: a video with subtitles, casting to a TV, Network Stream, lyrics, movies and favorites" width="860"></p>
+<p align="center"><img src="docs/images/hero.png" alt="ZPlayer on Android: a video with subtitles, wide and upright, movies, music, lyrics and favorites" width="860"></p>
 
 <p align="center">
   <a href="https://github.com/Huerte/ZPlayer/releases/latest/download/ZPlayer.apk"><img alt="Download for Android" src="docs/images/badge-android.svg" width="210" height="56"></a>
@@ -27,8 +27,8 @@
 | | |
 |---|---|
 | **Video** | Plays most formats, with swipes for volume, brightness and skipping, plus speed, filters and an equalizer |
-| **Subtitles** | From your phone or downloaded online, with timing you can adjust while watching. Drag them to move them, pinch to resize |
-| **Music** | A queue you can reorder, playlists, and lyrics that follow the song |
+| **Subtitles** | From your phone or downloaded online, with timing you can adjust while watching. Auto-sync fits them to the speech, even when scenes were cut from the video. Drag them to move them, pinch to resize |
+| **Music** | A queue you can reorder, playlists, and lyrics that follow the song. Covers, favorites and repeat are in the notification and on the lock screen |
 | **Network Stream** | Public channels you can search, plus your own playlists |
 | **Cast to TV** | Change subtitles and their timing without restarting the video |
 | **Files** | Favorites with filters and search, private folder, trash, history, and a Movies list that picks out your films |
@@ -39,7 +39,8 @@
 
 <table align="center">
 <tr><td align="center"><img src="docs/images/cast.jpg" alt="Cast to TV" width="260"><br><sub>Cast to TV</sub></td><td align="center"><img src="docs/images/stream.jpg" alt="Network Stream" width="260"><br><sub>Network Stream</sub></td><td align="center"><img src="docs/images/lyrics.jpg" alt="Lyrics" width="260"><br><sub>Lyrics</sub></td></tr>
-<tr><td align="center"><img src="docs/images/movies.jpg" alt="Movies" width="260"><br><sub>Movies</sub></td><td align="center"><img src="docs/images/favorites.jpg" alt="Favorites" width="260"><br><sub>Favorites</sub></td><td></td></tr>
+<tr><td align="center"><img src="docs/images/movies.jpg" alt="Movies" width="260"><br><sub>Movies</sub></td><td align="center"><img src="docs/images/music.jpg" alt="Music" width="260"><br><sub>Music</sub></td><td align="center"><img src="docs/images/favorites.jpg" alt="Favorites" width="260"><br><sub>Favorites</sub></td></tr>
+<tr><td></td><td align="center"><img src="docs/images/portrait.jpg" alt="Upright video" width="260"><br><sub>Upright video</sub></td><td></td></tr>
 </table>
 
 ## Install
@@ -52,13 +53,14 @@ It needs Android 8 or newer on a 64-bit ARM phone, which is most phones.
 > No ads, no tracking and no account. ZPlayer goes online only for what you use: channels, lyrics, subtitle search and casting. For lyrics and subtitles, it sends the name of the song or video, and OpenSubtitles.com also gets a short fingerprint of the video, so the right subtitle is found.
 
 **Good to know**
+- Auto-sync is the last item in the subtitle drawer. It listens to the whole video on your phone, which takes from half a minute to a minute or so for a film, and you can keep watching meanwhile. Nothing is sent anywhere. It works for videos stored on the phone and needs speech to go by, so a film with little talking may not match.
 - Online subtitles work right away, with no account or key. They come from OpenSubtitles.com and SubSource.
 - Casting works with TVs that have Chromecast or Google TV built in. It was tested on a Sharp Android TV.
 - Channels come from the public list of [iptv-org](https://github.com/iptv-org/iptv). ZPlayer hosts no video, and some channels are offline or blocked in some countries. Watch only what you have the right to watch.
 
 ## Build it yourself
 
-You need JDK 17 or newer and the Android SDK.
+You need JDK 17 or newer, the Android SDK with its NDK, and [Rust](https://rustup.rs) 1.95 or newer with `rustup target add aarch64-linux-android`.
 
 1. Copy `local.properties.example` to `local.properties` and set the SDK path.
 2. Optional: add free OpenSubtitles and SubSource keys there. Everything except online subtitle download works without them.
@@ -68,7 +70,7 @@ You need JDK 17 or newer and the Android SDK.
 
 Made by [Huerte](https://github.com/Huerte). If ZPlayer is useful to you, you can [buy me a coffee on Ko-fi](https://ko-fi.com/huerte).
 
-Built with [Media3](https://developer.android.com/media/media3), [libVLC](https://www.videolan.org/vlc/libvlc.html) and [Jetpack Compose](https://developer.android.com/compose). Lyrics by [LRCLIB](https://lrclib.net), subtitles by [OpenSubtitles.com](https://www.opensubtitles.com) and [SubSource](https://subsource.net). Design inspired by XPlayer; ZPlayer is not affiliated with it or InShot Inc.
+Built with [Media3](https://developer.android.com/media/media3), [libVLC](https://www.videolan.org/vlc/libvlc.html), [Jetpack Compose](https://developer.android.com/compose) and [Earshot](https://github.com/pykeio/earshot), which hears the speech for Auto-sync. Lyrics by [LRCLIB](https://lrclib.net), subtitles by [OpenSubtitles.com](https://www.opensubtitles.com) and [SubSource](https://subsource.net). Design inspired by XPlayer; ZPlayer is not affiliated with it or InShot Inc.
 
 This is a personal, experimental, non-commercial project and is not actively maintained.
 

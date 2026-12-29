@@ -18,5 +18,10 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: gradle
+      - name: Rust for the subtitle sync
+        run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-linux-android
+      - name: Subtitle sync tests pass
+        run: cargo test --release --locked
+        working-directory: native
       - name: Tests pass and the app builds
         run: ./gradlew :app:testReleaseUnitTest :app:assembleRelease

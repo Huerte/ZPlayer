@@ -42,6 +42,9 @@ import app.myplayer.data.Progress
 import app.myplayer.data.SubLine
 import app.myplayer.data.Subtitles
 import app.myplayer.data.Vault
+import app.myplayer.sync.AutoSync
+import app.myplayer.sync.Ear
+import app.myplayer.sync.Timing
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,7 +63,8 @@ object Repeat {
     val names = listOf("Play in order", "Repeat all", "Repeat this one", "Shuffle", "Stop after this one")
 }
 
-class ExternalSub(val uri: String, val name: String, val lines: List<SubLine>) { val longest = lines.maxOfOrNull { it.end - it.start } ?: 0L }
+/** [timing] is set when the lines were fitted to the video. [original] keeps them as they are in the file. */
+class ExternalSub(val uri: String, val name: String, val lines: List<SubLine>, val original: List<SubLine> = lines, val timing: Timing? = null) { val longest = lines.maxOfOrNull { it.end - it.start } ?: 0L }
 
 /** Owns the queue and both engines. All state is Compose state and all calls happen on the main thread. */
 class PlayerHub(private val context: Context, private val prefs: Prefs, private val db: Db, private val library: Library, private val vault: Vault, private val scope: CoroutineScope) {
@@ -136,6 +140,11 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     var tvNote by mutableStateOf<String?>(null)
     private var joining: CastPlayer? = null
     private var server: Server? = null
+    /** How far listening to the video has come, while a subtitle is being fitted to it. */
+    var syncing by mutableStateOf<Float?>(null); private set
+    private var syncJob: Job? = null
+    private var delayBefore = 0L
+    private val autoSync by lazy { AutoSync(context, Ear(context, dataSources(context, vault, DefaultHttpDataSource.Factory()), vault)) }
     private val embedded = Embedded(dataSources(context, vault, DefaultHttpDataSource.Factory()))
     private var reading: Job? = null
     private var subsPush: Job? = null
@@ -243,6 +252,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         inside = null; settled = false; settle?.cancel()
         if (newItem) {
             reading?.cancel()
+            cancelSync()
             subtitlesOff = false
             triedVlc = false
             chosenSubtitle = false
@@ -278,7 +288,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         else http.setDefaultRequestProperties(m.headers.filterKeys { it != "User-Agent" }).setUserAgent(m.headers["User-Agent"])
 
         val item = MediaItem.Builder().setMediaId(m.key).setUri(m.uri).setMediaMetadata(
-            MediaMetadata.Builder().setTitle(if (m.uri.scheme == "vault") "Private video" else m.title).setArtist(m.artist.ifEmpty { null }).setAlbumTitle(m.album.ifEmpty { null }).build()
+            about(m)
         ).build()
         if (!useVlc && !onTv) exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverrides()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, external != null)
@@ -296,6 +306,17 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         onItemChanged()
         if (newItem) findSubtitles(m)
         if (onTv) lookInside(m)
+    }
+
+    /** What the notification, the lock screen and the TV call it. "Artist_-_Song__Lyrics_(128k).mp3" becomes the song and who sings it. */
+    private fun about(m: Media): MediaMetadata {
+        val (title, artist) = when {
+            m.uri.scheme == "vault" -> "Private video" to ""
+            m.audio -> app.myplayer.data.LyricsStore.guess(m)
+            m.live -> m.title to m.artist
+            else -> m.title.replace('_', ' ').trim() to ""
+        }
+        return MediaMetadata.Builder().setTitle(title.ifEmpty { m.label }).setArtist(artist.ifEmpty { null }).setAlbumTitle(m.album.ifEmpty { null }).build()
     }
 
     private fun swap(toVlc: Boolean) {
@@ -427,6 +448,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         saveProgress()
         ticker?.cancel()
         reading?.cancel()
+        cancelSync()
         player.stop()
         cancelCast()
         if (tv != null) dropTv()
@@ -627,13 +649,17 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
                 Subtitles.parse(bytes, name, prefs.subCharset)
             }.getOrDefault(emptyList())
         }
+        val timing = if (lines.isEmpty() || !AutoSync.available) null else withContext(Dispatchers.IO) { autoSync.saved(m.key, lines) }
         if (current !== m) return false
         if (lines.isEmpty()) { if (!quiet) message = "This isn't a subtitle file the player can read."; return false }
         chosenSubtitle = true
         reading?.cancel()
         inside = null
         disableEmbedded()
-        external = ExternalSub(uri.toString(), name, lines)
+        external = ExternalSub(uri.toString(), name, timing?.apply(lines) ?: lines, lines, timing)
+        delayBefore = 0
+        // The delay was meant for the subtitle before this one.
+        if (timing != null) setDelays(audioDelay, 0)
         if (tv != null) { markInside(); pushSubtitles() }
         delaySave?.cancel()
         if (remember) db.saveSubtitle(m.key, uri.toString(), subtitleDelay)
@@ -645,6 +671,76 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         val e = external ?: inside ?: return
         val now = Subtitles.at(e.lines, position - subtitleDelay, e.longest)
         if (now != externalLines) externalLines = now
+    }
+
+    // Fitting the subtitle to the speech
+
+    /** Null when the subtitle can be fitted to this video, or else the reason why not. */
+    fun whyNoSync(): String? {
+        val m = current
+        return when {
+            m == null || external == null -> if (textTracks.any { it.selected }) "For subtitle files. This one is part of the video." else "Choose a subtitle first"
+            !AutoSync.available -> "Not available on this phone"
+            m.live || m.uri.scheme !in listOf("file", "content", "vault") -> "Only for videos on this phone"
+            duration <= 0 -> "This video's length isn't known"
+            else -> null
+        }
+    }
+
+    /** Listens to the whole video while it plays on. Whichever subtitle is chosen by the end gets the new times. */
+    @android.annotation.SuppressLint("WakelockTimeout")
+    fun startSync() {
+        val m = current ?: return
+        if (syncing != null || whyNoSync() != null) return
+        val length = duration
+        syncing = 0f
+        syncJob = scope.launch {
+            val job = coroutineContext[Job]!!
+            val awake = context.getSystemService(android.os.PowerManager::class.java).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "zplayer:sync")
+            try {
+                awake.acquire(30 * 60_000L)
+                val speech = withContext(Dispatchers.IO) { autoSync.hear(m.key, m.uri, length, { !job.isActive }) { f ->
+                    if (f - (syncing ?: 1f) >= 0.01f) scope.launch(Dispatchers.Main) { if (job.isActive && f > (syncing ?: 1f)) syncing = f }
+                } } ?: return@launch
+                syncing = 1f
+                while (true) {
+                    val e = external ?: return@launch
+                    val timing = withContext(Dispatchers.Default) { autoSync.fit(speech, e.original).also { autoSync.save(m.key, e.original, it) } }
+                    if (current !== m) return@launch
+                    // Another subtitle was chosen just now, so that one is fitted too.
+                    if (external?.original !== e.original) continue
+                    use(e, timing)
+                    message = "Subtitle synced"
+                    break
+                }
+            } catch (_: AutoSync.NoMatch) {
+                message = "This subtitle doesn't match what is said in the video. Try another one."
+            } catch (x: Exception) {
+                if (x is kotlinx.coroutines.CancellationException) throw x
+                message = "Couldn't listen to this video's sound."
+            } finally {
+                runCatching { awake.release() }
+                if (syncJob === job) syncing = null
+            }
+        }
+    }
+
+    fun cancelSync() { syncJob?.cancel(); syncJob = null; syncing = null }
+
+    /** Back to the times in the file, and to the delay from before. */
+    fun undoSync() {
+        val e = external ?: return
+        val m = current ?: return
+        if (e.timing == null) return
+        scope.launch(Dispatchers.IO) { autoSync.forget(m.key, e.original) }
+        use(e, null)
+    }
+
+    private fun use(e: ExternalSub, timing: Timing?) {
+        val delay = if (timing == null) delayBefore else 0
+        delayBefore = if (timing != null && e.timing == null) subtitleDelay else 0
+        external = ExternalSub(e.uri, e.name, timing?.apply(e.original) ?: e.original, e.original, timing)
+        setDelays(audioDelay, delay)
     }
 
     private var delaySave: Job? = null

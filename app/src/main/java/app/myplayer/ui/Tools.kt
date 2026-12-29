@@ -286,7 +286,7 @@ fun SettingsPage(a: MainActivity, page: String) {
                     Line("Licence", "GNU GPL, version 3 or later", Icons.Document) { a.openLink("https://www.gnu.org/licenses/gpl-3.0.html") }
                     Line("Buy me a coffee", COFFEE.substringAfter("//"), Icons.Coffee) { a.openLink(COFFEE) }
                     Section("Made with")
-                    listOf("AndroidX, Media3 and Compose" to "Apache License 2.0", "libVLC by VideoLAN" to "GNU LGPL 2.1 or later", "Material icons by Google" to "Apache License 2.0", "Channel list by iptv-org" to "CC0", "Lyrics from LRCLIB" to "lrclib.net", "Subtitles from OpenSubtitles.com" to "opensubtitles.com", "More subtitles from SubSource" to "subsource.net").forEach { (n, l) -> Column(Modifier.padding(16.dp, 7.dp)) { Text(n, fontSize = 15.sp); Text(l, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+                    listOf("AndroidX, Media3 and Compose" to "Apache License 2.0", "libVLC by VideoLAN" to "GNU LGPL 2.1 or later", "Earshot by pyke.io" to "MIT or Apache License 2.0", "Material icons by Google" to "Apache License 2.0", "Channel list by iptv-org" to "CC0", "Lyrics from LRCLIB" to "lrclib.net", "Subtitles from OpenSubtitles.com" to "opensubtitles.com", "More subtitles from SubSource" to "subsource.net").forEach { (n, l) -> Column(Modifier.padding(16.dp, 7.dp)) { Text(n, fontSize = 15.sp); Text(l, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
                 }
                 "Video" -> {
                     Section("Screen")

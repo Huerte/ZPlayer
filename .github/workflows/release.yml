@@ -41,6 +41,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - name: Rust for the subtitle sync
+        if: steps.look.outputs.build == 'yes'
+        run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-linux-android
       - name: Build
         if: steps.look.outputs.build == 'yes'
         env:

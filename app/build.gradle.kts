@@ -38,9 +38,37 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+    sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("native/jniLibs"))
     packaging { jniLibs { useLegacyPackaging = true } }
     lint { checkReleaseBuilds = false }
 }
+
+// The Rust code in the native folder, which fits subtitles to the speech in a video.
+val buildNative by tasks.registering(Exec::class) {
+    val target = "aarch64-linux-android"
+    val source = rootProject.file("native")
+    val out = layout.buildDirectory.dir("native")
+    inputs.files(fileTree(source) { include("Cargo.*", "src/**", ".cargo/**") }).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(out.map { it.dir("jniLibs") })
+    workingDir = source
+    commandLine("cargo", "build", "--release", "--locked", "--lib", "--target", target, "--target-dir", out.get().dir("cargo").asFile.path)
+    val sdk = androidComponents.sdkComponents.sdkDirectory
+    doFirst {
+        val ndk = System.getenv("ANDROID_NDK_HOME")?.let(::File)?.takeIf { it.isDirectory }
+            ?: sdk.get().asFile.resolve("ndk").listFiles().orEmpty().filter { it.isDirectory }.maxByOrNull { it.name.substringBefore('.').toIntOrNull() ?: 0 }
+            ?: error("Install the Android NDK: sdkmanager \"ndk;28.2.13676358\"")
+        val windows = System.getProperty("os.name").startsWith("Windows")
+        val tools = ndk.resolve("toolchains/llvm/prebuilt").listFiles()!!.first().resolve("bin")
+        environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", tools.resolve("aarch64-linux-android26-clang" + if (windows) ".cmd" else "").path)
+        // Newer phones load memory in 16 KB pages.
+        environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS", "-Clink-arg=-Wl,-z,max-page-size=16384")
+    }
+    doLast {
+        copy { from(out.get().file("cargo/$target/release/libzsync.so")); into(out.get().dir("jniLibs/arm64-v8a")) }
+    }
+}
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach { dependsOn(buildNative) }
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)

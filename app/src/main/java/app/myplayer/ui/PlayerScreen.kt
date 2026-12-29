@@ -654,7 +654,35 @@ private fun SubtitlePanel(a: PlayerActivity, back: () -> Unit, open: (String) ->
         Rule()
         Line("Subtitle style") { open("substyle") }
         Line("Subtitle delay", if (hub.subtitleDelay != 0L) seconds(hub.subtitleDelay) else null) { leave("delay") }
+        SyncLine(hub)
     }
+}
+
+/** Fits the subtitle to the speech. It keeps going when the drawer is closed. */
+@Composable
+private fun SyncLine(hub: app.myplayer.player.PlayerHub) {
+    val now = hub.syncing
+    val timing = hub.external?.timing
+    val why = hub.whyNoSync()
+    val accent = MaterialTheme.colorScheme.primary
+    when {
+        now != null -> {
+            val shown by androidx.compose.animation.core.animateFloatAsState(now, label = "sync")
+            Line("Auto-sync", if (now < 1f) "Listening to the video… ${(now * 100).toInt()}%" else "Matching the lines…", end = { Btn(Icons.Close, "Stop syncing", size = 18) { hub.cancelSync() } }) {}
+            val bar = Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(3.dp)
+            if (now in 0.001f..0.999f) androidx.compose.material3.LinearProgressIndicator({ shown }, bar, accent, Color(0x33FFFFFF), drawStopIndicator = {})
+            else androidx.compose.material3.LinearProgressIndicator(bar, accent, Color(0x33FFFFFF))
+            Text("You can close this and keep watching.", Modifier.padding(16.dp, 8.dp), fontSize = 13.sp, color = Color(0x99FFFFFF))
+        }
+        timing != null -> Line("Auto-sync", synced(timing), end = { TextButton({ hub.undoSync() }) { Text("Undo", fontSize = 15.sp) } }) {}
+        else -> Box(Modifier.alpha(if (why == null) 1f else 0.5f)) { Line("Auto-sync", why ?: "Fits the subtitle to the speech, also when scenes were cut", end = { if (why == null) Arrow() }) { if (why == null) hub.startSync() } }
+    }
+}
+
+private fun synced(t: app.myplayer.sync.Timing): String {
+    val cuts = t.parts - 1
+    val gone = t.missing
+    return "Synced to the speech" + (if (cuts > 0) " · $cuts ${if (cuts == 1) "cut" else "cuts"} found" else "") + (if (gone > 0) " · $gone ${if (gone == 1) "line" else "lines"} from missing scenes hidden" else "")
 }
 
 @Composable

@@ -29,6 +29,7 @@ Under section 7(b) and 7(c) of the GNU General Public License, version 3:
 | AndroidX, Jetpack Compose, Media3 | Apache License 2.0 |
 | Kotlin | Apache License 2.0 |
 | libVLC for Android (VideoLAN), used unmodified, source: https://code.videolan.org/videolan/libvlcjni | GNU LGPL 2.1 or later |
+| Earshot (pyke.io), which detects speech, and the Rust crates jni, thiserror and others it is built with | MIT or Apache License 2.0 |
 | Material icons (Google), some of the icon shapes | Apache License 2.0 |
 | Gradle wrapper | Apache License 2.0 |
 
