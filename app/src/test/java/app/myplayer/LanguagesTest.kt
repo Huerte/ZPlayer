@@ -22,6 +22,6 @@ class LanguagesTest {
     }
     @Test fun positionReachesTheTv() {
         fun v(at: Float) = vtt(TvSubs(listOf(SubLine(0, 1000, "One\nTwo"), SubLine(2000, 3000, "Up", top = true)), 0, TvStyle(1f, -1, 1f, false, false, false, at)))
-        assertFalse("line:-" in v(0.04f)); assertTrue(v(0.5f), "line:-10" in v(0.5f)); assertTrue("line:0" in v(0.5f))
+        assertFalse("line:4" in v(0.04f)); assertTrue(v(0.5f), "line:39%" in v(0.5f)); assertTrue("line:0" in v(0.5f))
     }
 }

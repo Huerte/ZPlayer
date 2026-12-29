@@ -36,6 +36,7 @@ class FakeTv(keys: InputStream) {
     var volume = 0.5
     val loads = CopyOnWriteArrayList<JSONObject>()
     val seen = CopyOnWriteArrayList<String>()
+    @Volatile var pictures = 0
     @Volatile var content = ""
     @Volatile var active = listOf<Int>()
     @Volatile var words = ""
@@ -84,6 +85,8 @@ class FakeTv(keys: InputStream) {
             "media" -> {
                 when (type) {
                     "LOAD" -> {
+                        // The picture shown while nothing plays
+                        if (o.getJSONObject("media").getString("contentType").startsWith("image/")) { pictures++; media++; content = o.getJSONObject("media").getString("contentId"); set("PAUSED", 0.0); send(s, me, m.space, media(id)); return }
                         loads += o
                         if (rejectLoads) { send(s, me, m.space, JSONObject().put("type", "LOAD_FAILED").put("requestId", id)); return }
                         fetchAll(o)

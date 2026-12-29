@@ -767,7 +767,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         val s = runCatching { Server(context, vault) }.getOrElse { message = "Casting couldn't start. Restart the app and try again."; return }
         val g = GoogleTv(d.name, d.host, d.port, s, Finder.route(context))
         lateinit var p: CastPlayer
-        p = CastPlayer(g, { current?.let { s.share(it, it.live) } }, ::tvSubtitles, { linked -> if (p === joining && linked) takeOver(p, s) else if (p === tv) tvLinked = linked }) { reason ->
+        p = CastPlayer(g, { current?.let { s.share(it, it.live) { i -> p.offAir(i) } } }, ::tvSubtitles, { linked -> if (p === joining && linked) takeOver(p, s) else if (p === tv) tvLinked = linked }) { reason ->
             message = reason
             if (p === joining) { cancelCast() } else if (p === tv) stopCasting()
         }
@@ -837,11 +837,18 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
 
     private fun tvSubtitles() = external?.let { TvSubs(it.lines, subtitleDelay, TvStyle(prefs.subSize / 20f, prefs.subColor, if (prefs.subBackground) prefs.subBackAlpha else 0f, prefs.subBorder > 0, prefs.subShadow, prefs.subBold, prefs.subPosition)) }
 
-    /** Quick taps on the delay buttons reach the TV as one change. */
+    private var lastSubsPush = 0L
+
+    /** Throttled so dragging position or tapping delay updates the TV smoothly in real time without flooding slots. */
     fun pushSubtitles() {
         val p = tv ?: return
         subsPush?.cancel()
-        subsPush = scope.launch { delay(350); p.refreshSubtitles() }
+        val wait = (180L - (SystemClock.elapsedRealtime() - lastSubsPush)).coerceAtLeast(0L)
+        subsPush = scope.launch {
+            if (wait > 0) delay(wait)
+            lastSubsPush = SystemClock.elapsedRealtime()
+            p.refreshSubtitles()
+        }
     }
 
     private var wantedInside: Triple<Int, Int, String?>? = null

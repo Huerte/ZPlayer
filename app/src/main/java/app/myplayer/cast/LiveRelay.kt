@@ -3,16 +3,22 @@
 
 package app.myplayer.cast
 
+import java.io.IOException
 import java.net.URL
 import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** One media playlist of an HLS stream. */
 class HlsList(val first: Long, val target: Int, val version: Int, val independent: Boolean, val ended: Boolean, val ranges: Boolean, val parts: List<Part>) {
     /** [key] and [map] are whole tags with full addresses. [tags] are the other lines that belong to this part. */
     class Part(val number: Long, val url: String, val seconds: Double, val tags: List<String>, val fresh: Boolean, val key: String?, val map: String?)
+
+    /** Whether [LiveRelay] can take this one over part by part. */
+    val steady get() = !ended && !ranges && parts.isNotEmpty() && parts.none { it.map != null || it.key?.contains("METHOD=AES-128") == false }
 
     companion object {
         private val URI_PART = Regex("URI=\"([^\"]+)\"")
@@ -46,84 +52,137 @@ class HlsList(val first: Long, val target: Int, val version: Int, val independen
         }
 
         fun isMaster(text: String) = "#EXT-X-STREAM-INF" in text
+        fun hasSeparateAudio(text: String) = Regex("""#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*URI=""", RegexOption.IGNORE_CASE).containsMatchIn(text)
 
-        /** Leaves out qualities above [limit] bits per second. The smallest one always stays. */
-        fun within(master: String, limit: Long): String {
-            val lines = master.lines()
-            fun need(l: String) = Regex("[:,]BANDWIDTH=(\\d+)").find(l)?.groupValues?.get(1)?.toLongOrNull() ?: 0
-            val least = lines.filter { it.startsWith("#EXT-X-STREAM-INF") }.minOfOrNull(::need) ?: return master
-            val out = ArrayList<String>()
-            var skip = false
-            for (l in lines) when {
-                l.startsWith("#EXT-X-STREAM-INF") -> { skip = need(l) > maxOf(limit, least); if (!skip) out += l }
-                skip && !l.startsWith("#") -> { if (l.isNotBlank()) skip = false }
-                else -> out += l
+        private val GROUPS = Regex(""",(?:AUDIO|VIDEO|SUBTITLES|CLOSED-CAPTIONS)=(?:"[^"]*"|[^,"]*)""")
+
+        /** The qualities of a channel the TV can switch between, smallest first. */
+        fun qualities(master: String, at: URL): List<Quality> {
+            val lines = master.lines().map { it.trim() }
+            class Found(val tag: String, val url: String) {
+                val bits = Regex("[:,]BANDWIDTH=(\\d+)").find(tag)?.groupValues?.get(1)?.toLongOrNull() ?: 0
+                val height = Regex("RESOLUTION=\\d+x(\\d+)").find(tag)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val codec = Regex("(avc|hvc|hev|vp0|av0)").find(tag.substringAfter("CODECS=", ""))?.value?.replace("hev", "hvc")
             }
-            return out.joinToString("\n")
+            var all = lines.indices.filter { lines[it].startsWith("#EXT-X-STREAM-INF") }.mapNotNull { i -> lines.drop(i + 1).firstOrNull { it.isNotEmpty() && !it.startsWith("#") }?.let { Found(lines[i], URL(at, it).toString()) } }
+            // Sound alone isn't a quality of a picture, and few TVs gain from more than Full HD over Wi-Fi.
+            if (all.any { it.height > 0 }) all = all.filter { it.height > 0 }
+            if (all.any { it.height in 1..1088 }) all = all.filter { it.height <= 1088 }
+            if (all.any { it.codec == "avc" }) all = all.filter { it.codec == "avc" }
+            return all.sortedBy { it.bits }.distinctBy { it.url }.map { Quality(it.url, it.bits, GROUPS.replace(it.tag, "")) }
         }
     }
 }
+
+/** One quality of a channel. [tag] describes it to the TV. */
+class Quality(val url: String, val bits: Long, val tag: String)
 
 /**
  * Steadies a live channel for the TV. Many channels only list their last few seconds, and a TV that falls behind that
  * short window keeps jumping forward. So the phone downloads every part as soon as it appears, shows the TV only parts
  * it already has, and keeps the older ones listed much longer than the channel does.
+ *
+ * The TV only ever sees one quality. It can't choose by itself, as everything the phone already has arrives at the speed
+ * of the Wi-Fi, however slow the internet is. The phone knows both, so it picks the quality and changes it on the way.
  */
-class LiveRelay(private val get: (String) -> Answer) {
+class LiveRelay(private val address: String, private val get: (url: String, list: Boolean) -> Answer, private val down: () -> Unit = {}) {
     /** [from] is where the answer came from, after redirects. */
-    class Answer(val from: URL, val bytes: ByteArray, val type: String = "")
+    class Answer(val from: URL, val bytes: ByteArray, val type: String = "") {
+        /** Players tell the kind of a part by the end of its address, or else ask for it one more time. */
+        val ending by lazy { fun at(i: Int) = bytes.getOrElse(i) { 0 }.toInt() and 255
+            when {
+                at(0) == 0x47 -> ".ts"
+                at(0) == 'I'.code && at(1) == 'D'.code && at(2) == '3'.code || at(0) == 0xFF && at(1) and 0xF6 == 0xF0 -> ".aac"
+                String(bytes, minOf(4, bytes.size), minOf(4, maxOf(0, bytes.size - 4)), Charsets.ISO_8859_1) in listOf("ftyp", "styp", "moof", "sidx") -> ".mp4"
+                else -> ""
+            } }
+    }
+    /** What was asked for isn't a playlist, like a plain stream or a DASH channel. */
+    class NotAList : IOException("Not a playlist")
 
     private val pool = Executors.newFixedThreadPool(4) { r -> Thread(r, "cast-live").apply { isDaemon = true } }
-    private val feeds = ConcurrentHashMap<String, Feed>()
     private val ready = ConcurrentHashMap<String, Answer>()
     @Volatile private var over = false
+    @Volatile private var feed: Feed? = null
     /** Measured download speed in bits per second, 0 when unknown. */
     @Volatile var speed = 0L; private set
 
+    // The answer to the first request: a playlist, or null when the channel goes to the TV as it is.
+    private val opened = CountDownLatch(1)
+    @Volatile private var head: ((via: (String, String) -> String) -> String)? = null
+
+    init { Thread({ try { open() } catch (_: InterruptedException) { } finally { opened.countDown() } }, "cast-live-open").apply { isDaemon = true }.start() }
+
     fun part(url: String): Answer? = ready[url]
 
-    /** The playlist as the TV should see it, or null when [address] isn't followed. */
-    fun list(address: String, via: (String) -> String): String? = feeds[address]?.run { touched = now(); if (failing) null else show(via) }
-
-    /** Starts following a playlist. Returns null when it isn't one this can help with. */
-    fun follow(address: String, at: URL, text: String, via: (String) -> String): String? {
-        val l = runCatching { HlsList.parse(text, at) }.getOrNull() ?: return null
-        if (over || l.ended || l.ranges || l.parts.isEmpty()) return null
-        val f = feeds.computeIfAbsent(address) { Feed(address).also { it.take(l); it.start() } }
-        f.touched = now()
-        f.await()
-        return f.show(via)
+    /** The playlist as the TV should see it, or null when [url] isn't followed. */
+    fun list(url: String, via: (String, String) -> String): String? {
+        if (url == address) { opened.await(20, TimeUnit.SECONDS); head?.let { h -> return feed.let { f -> if (f == null || f.url != address) h(via) else { f.await(); f.show(via) } } } }
+        return feed?.takeIf { it.url == url }?.run { touched = now(); await(); show(via) }
     }
 
-    /** Fetches a middle quality for a moment, to learn what the connection can carry. */
-    fun measure(master: String, at: URL) {
-        if (speed > 0) return
-        val urls = master.lines().let { all -> all.indices.filter { all[it].startsWith("#EXT-X-STREAM-INF") }.mapNotNull { i -> all.drop(i + 1).firstOrNull { l -> l.isNotBlank() && !l.startsWith("#") } } }
-        if (urls.size < 2) return
-        runCatching {
-            val list = get(URL(at, urls[urls.size / 2].trim()).toString())
-            HlsList.parse(list.bytes.decodeToString(), list.from).parts.lastOrNull()?.let { timed(it.url) }
+    /** A dead channel is told apart from a slow one here, so nobody has to watch a TV that loads forever. */
+    private fun open() {
+        val until = now() + 14_000
+        var tries = 0
+        while (!over) {
+            try { if (begin()) return } catch (e: NotAList) { return } catch (e: IOException) { }
+            if (++tries >= 3 || now() > until) { if (!over) { failing = true; down() }; return }
+            Thread.sleep(600)
         }
     }
 
-    fun close() { over = true; pool.shutdownNow(); feeds.values.forEach { it.wake() }; feeds.clear(); ready.clear() }
+    private fun begin(): Boolean {
+        val a = get(address, true)
+        val text = a.bytes.decodeToString().trimStart('\uFEFF')
+        fun asItIs(): Boolean { head = { via -> Server.rewrite(text) { via(URL(a.from, it).toString(), "") } }; return true }
+        if (!HlsList.isMaster(text)) {
+            val l = HlsList.parse(text, a.from)
+            if (l.parts.isEmpty() && !l.ended) throw IOException("Empty")
+            if (!l.steady) return true // passed on as it is, and read anew each time
+            follow(address, listOf(Quality(address, 0, "")), 0, l); head = { "" }
+            return true
+        }
+        val all = HlsList.qualities(text, a.from)
+        // Separate sound has its own playlist, and the two must stay in step.
+        if (HlsList.hasSeparateAudio(text) || all.isEmpty()) return asItIs()
+        // Every channel has its own server, fast or slow, so the start is a quality most of them carry. Better ones follow.
+        val fits = if (known > 0) minOf(known * 2 / 3, FIRST) else FIRST
+        val start = all.indexOfLast { it.bits <= fits }.coerceAtLeast(0)
+        // When one quality is broken, its neighbours may still work.
+        for (i in all.indices.sortedBy { kotlin.math.abs(it - start) }) {
+            val q = all[i]
+            val l = try { get(q.url, true).let { HlsList.parse(it.bytes.decodeToString(), it.from) } } catch (e: IOException) { continue }
+            if (l.parts.isEmpty() && !l.ended) continue
+            if (!l.steady) return asItIs()
+            follow(q.url, all, i, l)
+            head = { via -> "#EXTM3U\n#EXT-X-VERSION:3\n${q.tag}\n${via(q.url, ".m3u8")}\n" }
+            return true
+        }
+        return false
+    }
 
+    private fun follow(url: String, all: List<Quality>, at: Int, l: HlsList) { feed = Feed(url, all, at).also { it.take(l); it.start() } }
+
+    fun close() { over = true; pool.shutdownNow(); feed?.wake(); feed = null; ready.clear() }
+
+    @Volatile private var failing = false
     private fun now() = System.nanoTime() / 1_000_000
     private var running = 0
     private fun timed(url: String): Answer {
         val beside = synchronized(this) { ++running }
         val from = now()
         try {
-            val answer = get(url)
+            val answer = get(url, false)
             val b = answer.bytes
             // Parts downloaded side by side share the connection.
-            if (b.size > 30_000) { val s = b.size * 8000L / (now() - from).coerceAtLeast(1) * beside; speed = if (speed == 0L) s else (speed * 3 + s) / 4 }
+            if (b.size > 30_000) { val s = b.size * 8000L / (now() - from).coerceAtLeast(1) * beside; speed = if (speed == 0L) s else (speed * 2 + s) / 3; known = speed }
             return answer
         } finally { synchronized(this) { running-- } }
     }
 
-    private inner class Feed(private val address: String) {
-        private inner class Held(val part: HlsList.Part, val after: Boolean) { var number = 0L; var done = false; var bytes = 0; var fresh = after }
+    private inner class Feed(val url: String, private val all: List<Quality>, private var level: Int) {
+        private inner class Held(val part: HlsList.Part, val after: Boolean) { var number = 0L; var done = false; var bytes = 0; var fresh = after; var ending = "" }
         private val lock = Object()
         private val coming = ArrayDeque<Held>()  // downloading, in order
         private val shown = ArrayDeque<Held>()   // what the TV sees
@@ -132,9 +191,12 @@ class LiveRelay(private val get: (String) -> Answer) {
         private var breaks = 0L                  // interruptions that already left the list
         private var gap = false
         private var target = 6; private var version = 3; private var independent = false
+        private val began = now()
         @Volatile var touched = now()
-        @Volatile var failing = false
         private var errors = 0
+        private var calm = 0                     // parts since the quality last changed
+        private var fixed = all.size < 2         // the qualities don't line up, so there is no changing between them
+        private var changed = false
 
         fun wake() = synchronized(lock) { lock.notifyAll() }
 
@@ -143,22 +205,25 @@ class LiveRelay(private val get: (String) -> Answer) {
             val end = l.first + l.parts.size - 1
             val restarted = last >= 0 && end < last - 3
             val news = when {
-                last < 0 -> { next = l.first; var s = 0.0; l.parts.takeLastWhile { p -> (s < AT_START).also { s += p.seconds } } }
+                last < 0 -> { var s = 0.0; l.parts.takeLastWhile { p -> (s < AT_START).also { s += p.seconds } }.also { next = it.first().number } }
                 restarted -> l.parts
                 else -> l.parts.filter { it.number > last }
             }
             if (news.isEmpty()) return@synchronized
             // Parts that came and went between two looks leave a hole the TV must know about.
-            val hole = last >= 0 && (restarted || news[0].number > last + 1)
+            val hole = last >= 0 && (restarted || changed || news[0].number > last + 1)
+            changed = false
             last = end
-            news.forEachIndexed { i, p -> val h = Held(p, p.fresh || (i == 0 && hole)); coming += h; runCatching { pool.execute { fetch(h) } } }
+            news.forEachIndexed { i, p -> val h = Held(p, last >= 0 && p.fresh || (i == 0 && hole)); coming += h; runCatching { pool.execute { fetch(h) } } }
         }
 
         private fun fetch(h: Held) {
             var b: Answer? = null
             for (t in 0..2) { if (over) return; b = try { timed(h.part.url) } catch (e: Exception) { null }; if (b != null) break; runCatching { Thread.sleep(300L * (t + 1)) } }
             synchronized(lock) {
-                if (b != null && b.bytes.isNotEmpty()) { ready[h.part.url] = b; h.bytes = b.bytes.size }
+                if (over) return
+                // Some channels list parts with nothing in them, which would stop the TV.
+                if (b != null && b.bytes.size > (if (b.ending == ".ts") 8 * 188 else 0)) { ready[h.part.url] = b; h.bytes = b.bytes.size; h.ending = b.ending; calm++ }
                 h.done = true
                 while (coming.isNotEmpty() && coming.first().done) {
                     val d = coming.removeFirst()
@@ -172,44 +237,71 @@ class LiveRelay(private val get: (String) -> Answer) {
             }
         }
 
-        /** The TV starts smoothly when some seconds are already here. */
+        /** The TV starts smoothly when some seconds are already here, but it shouldn't wait long for them. */
         fun await() = synchronized(lock) {
-            val until = now() + 12_000
-            while (!over && now() < until && coming.isNotEmpty() && shown.sumOf { it.part.seconds } < maxOf(9.0, target * 3.0)) lock.wait(200)
+            while (!over && !failing) {
+                val have = shown.sumOf { it.part.seconds }; val waited = now() - began
+                if (have >= GOAL || (coming.isEmpty() && have > 0) || (have >= GOAL / 2 && waited > 3000) || (have > 0 && waited > 5000) || waited > 9000) break
+                lock.wait(100)
+            }
+        }
+
+        /** The quality that suits the connection now. */
+        private fun wish(): Int = synchronized(lock) {
+            if (fixed || speed == 0L) return level
+            val late = coming.sumOf { it.part.seconds } > target * 2.5
+            val fits = all.indexOfLast { it.bits * 5 / 4 <= speed }.coerceAtLeast(0)
+            when {
+                errors >= 2 -> if (level > 0) level - 1 else 1
+                level > 0 && (fits < level || (late && calm >= 2)) -> minOf(fits, level - 1)
+                !late && calm >= 4 && level + 1 < all.size && all[level + 1].bits * 2 <= speed -> level + 1
+                else -> level
+            }
         }
 
         fun start() = Thread({
-            while (!over && now() - touched < 25_000) {
-                runCatching { Thread.sleep((target * 500L).coerceIn(1000, 4000)) }
-                try { val a = get(address); take(HlsList.parse(a.bytes.decodeToString(), a.from)); errors = 0; failing = false } catch (e: Exception) { if (++errors > 8) failing = true }
+            while (!over && now() - touched < 180_000) {
+                runCatching { Thread.sleep((target * 500L).coerceIn(1000, 3000)) }
+                if (over) break
+                val to = wish()
+                try {
+                    val l = get(all[to].url, true).let { HlsList.parse(it.bytes.decodeToString(), it.from) }
+                    if (to != level) synchronized(lock) {
+                        val end = l.first + l.parts.size - 1
+                        if (l.first <= last + 1 && end in last - 1..last + 3 && l.steady) { level = to; changed = true; calm = 0 } else if (errors == 0) fixed = true
+                    }
+                    if (to == level) { take(l); errors = 0 } else if (fixed) continue else errors++
+                } catch (e: Exception) { if (++errors == 8 && !over) { failing = true; down() } }
             }
-            feeds.remove(address)
             synchronized(lock) { shown.forEach { ready.remove(it.part.url) }; shown.clear(); coming.clear() }
         }, "cast-live-list").apply { isDaemon = true }.start()
 
-        fun show(via: (String) -> String): String? = synchronized(lock) {
+        fun show(via: (String, String) -> String): String? = synchronized(lock) {
             if (shown.isEmpty()) return null
-            val b = StringBuilder("#EXTM3U\n#EXT-X-VERSION:${maxOf(version, 6)}\n")
+            val b = StringBuilder("#EXTM3U\n#EXT-X-VERSION:${maxOf(version, 3)}\n")
             if (independent) b.append("#EXT-X-INDEPENDENT-SEGMENTS\n")
-            b.append("#EXT-X-TARGETDURATION:$target\n#EXT-X-MEDIA-SEQUENCE:${shown.first().number}\n#EXT-X-DISCONTINUITY-SEQUENCE:$breaks\n")
-            b.append(String.format(Locale.US, "#EXT-X-SERVER-CONTROL:HOLD-BACK=%.1f\n", maxOf(target * 3.0, 12.0)))
-            var key: String? = null; var map: String? = null
+            b.append("#EXT-X-TARGETDURATION:$target\n#EXT-X-MEDIA-SEQUENCE:${shown.first().number}\n")
+            if (breaks > 0) b.append("#EXT-X-DISCONTINUITY-SEQUENCE:$breaks\n")
+            var key: String? = null
             for (h in shown) {
                 val p = h.part
                 if (h.fresh) b.append("#EXT-X-DISCONTINUITY\n")
-                val k = p.key?.let { if ("IV=" in it || "METHOD=AES-128" !in it) it else it + String.format(Locale.US, ",IV=0x%032x", p.number) }
-                if (k != key) { b.append(if (k == null) "#EXT-X-KEY:METHOD=NONE" else Server.rewrite(k, via)).append('\n'); key = k }
-                if (p.map != null && p.map != map) { b.append(Server.rewrite(p.map, via)).append('\n'); map = p.map }
+                val k = p.key?.let { if ("IV=" in it) it else it + String.format(Locale.US, ",IV=0x%032x", p.number) }
+                if (k != key) { b.append(if (k == null) "#EXT-X-KEY:METHOD=NONE" else Server.rewrite(k) { via(it, "") }).append('\n'); key = k }
                 p.tags.forEach { b.append(it).append('\n') }
-                b.append(via(p.url)).append('\n')
+                b.append(via(p.url, h.ending)).append('\n')
             }
             b.toString()
         }
     }
 
-    private companion object {
-        const val AT_START = 30.0 // seconds fetched when a channel starts
-        const val WINDOW = 90.0
-        val MEMORY = minOf(48_000_000L, Runtime.getRuntime().maxMemory() / 5)
+    companion object {
+        private const val AT_START = 18.0 // seconds fetched when a channel starts
+        private const val GOAL = 14.0     // seconds the TV should find when it asks first
+        private const val WINDOW = 60.0
+        private const val FIRST = 3_200_000L
+        private val MEMORY = minOf(48_000_000L, Runtime.getRuntime().maxMemory() / 5)
+        /** The speed of the last channel, so the next one starts with the right quality. */
+        @Volatile internal var known = 0L
     }
 }

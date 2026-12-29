@@ -23,6 +23,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -55,6 +56,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import app.myplayer.R
 import java.util.Locale
 
 // Themes
@@ -328,6 +332,44 @@ fun Section(text: String) = Text(text, Modifier.padding(start = 16.dp, top = 20.
 fun Empty(text: String, action: String? = null, pull: Boolean = false, onAction: () -> Unit = {}) = Column(Modifier.fillMaxSize().then(if (pull) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(40.dp), Arrangement.Center, Alignment.CenterHorizontally) {
     Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
     if (action != null) { Spacer(Modifier.height(20.dp)); GreenButton(action, onClick = onAction) }
+}
+
+/** Branded loading screen used on app launch and while connecting/loading a stream on the TV. */
+@Composable
+fun BrandLoading(status: String, note: String? = null, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(Color(0xFF0B0D10))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+    ) {
+        Image(
+            painterResource(R.drawable.logo_scales),
+            null,
+            Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+            alpha = 0.14f,
+        )
+        Column(
+            Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Image(painterResource(R.drawable.logo_play), null, Modifier.size(84.dp))
+            Text("ZPlayer", Modifier.padding(top = 12.dp), fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFF2F4F8))
+            Text("by Huerte", Modifier.padding(top = 4.dp), fontSize = 12.5.sp, color = Color(0x99FFFFFF))
+            Row(
+                Modifier.padding(top = 22.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                Text(status, fontSize = 14.sp, color = Color(0xD9FFFFFF), textAlign = TextAlign.Center)
+            }
+            if (!note.isNullOrEmpty()) {
+                Text(note, Modifier.padding(top = 10.dp), fontSize = 12.5.sp, color = Color(0x99FFFFFF), textAlign = TextAlign.Center)
+            }
+        }
+    }
 }
 
 /** Single-slot floating pill notice that updates in place on rapid taps and never blocks touches. */

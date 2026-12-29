@@ -175,27 +175,5 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun IntroOverlay() {
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Image(
-            painterResource(R.drawable.logo_scales),
-            null,
-            Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop,
-            alpha = 0.14f,
-        )
-        Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-            Image(painterResource(R.drawable.logo_play), null, Modifier.size(88.dp))
-            Text("ZPlayer", Modifier.padding(top = 12.dp), fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)
-            Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                Text("Loading…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Text(
-            "by Huerte",
-            Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 16.dp),
-            fontSize = 12.sp,
-            color = Color(0x88FFFFFF).takeIf { MaterialTheme.colorScheme.background == Color.Black } ?: MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-        )
-    }
+    BrandLoading("Loading…")
 }

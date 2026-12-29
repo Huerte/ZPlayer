@@ -75,6 +75,8 @@ class GoogleTv(
         fun fresh(item: Int)
         /** A slot the TV will still show when it's filled now, or null when none is left. */
         fun next(item: Int, slots: Int): Int?
+        /** What the TV shows while nothing plays. */
+        fun picture(host: String): String? = null
     }
 
     // Everything below is only touched on this thread.
@@ -117,6 +119,9 @@ class GoogleTv(
     private var active: TvSubs? = null
     private var given: TvSubs? = null // what the current slot holds, which can lag behind [active] while the TV loads
     private var check: ScheduledFuture<*>? = null
+    private class Held(val s: TvSubs, val slot: Int)
+    private val held = ArrayList<Held>() // what the TV already has, so going back to it costs no new slot
+    private var pictured = false
 
     private fun now() = System.nanoTime() / 1_000_000
     private fun run(f: () -> Unit) { runCatching { io.execute { guard(f) } } }
@@ -159,6 +164,7 @@ class GoogleTv(
         heard = now()
         transport = null
         launching = false
+        pictured = false
         val mine = ++round
         Thread({
             try {
@@ -231,7 +237,19 @@ class GoogleTv(
         }
     }
 
-    private fun failed() { loadRequest = -1; media = 0; phase = TvPhase.FAILED; waiting.clear(); events.state(phase, spot(), 0) }
+    private fun failed() { loadRequest = -1; media = 0; phase = TvPhase.FAILED; waiting.clear(); events.state(phase, spot(), 0); rest() }
+
+    /** With nothing to play, the app's own picture replaces the empty screen of the TV's player. */
+    private fun rest() {
+        later(700) {
+            val t = transport
+            if (t == null || rejoining || media != 0 || loadRequest >= 0 || pictured || "load" in waiting) return@later
+            val url = shelf.picture(me) ?: return@later
+            pictured = true
+            sent += url
+            ask(t, MEDIA, JSONObject().put("type", "LOAD").put("autoplay", true).put("media", JSONObject().put("contentId", url).put("contentUrl", url).put("contentType", "image/jpeg").put("streamType", "NONE").put("metadata", JSONObject().put("metadataType", 0))))
+        }
+    }
 
     private fun receiver(s: JSONObject) {
         s.optJSONObject("volume")?.let { if (it.has("level")) events.volume(if (it.optBoolean("muted")) 0f else it.optDouble("level").toFloat()) }
@@ -247,7 +265,7 @@ class GoogleTv(
                 val t = app.optString("transportId")
                 transport = t
                 send(t, LINK, JSONObject().put("type", "CONNECT"))
-                if (back && item != null) { rejoining = true; loadRequest = -1; ask(t, MEDIA, JSONObject().put("type", "GET_STATUS")) } else { events.connected(false); flush() }
+                if (back && item != null) { rejoining = true; loadRequest = -1; ask(t, MEDIA, JSONObject().put("type", "GET_STATUS")) } else { events.connected(false); flush(); rest() }
             }
         }
     }
@@ -259,7 +277,7 @@ class GoogleTv(
         if (rejoining) {
             rejoining = false
             // The TV gave up, never got the video, or knows an address the phone no longer has.
-            if (s == null || state == "IDLE" || media == 0 || loadedFrom != me) { media = 0; events.connected(false); flush(); return }
+            if (s == null || state == "IDLE" || media == 0 || loadedFrom != me) { media = 0; events.connected(false); flush(); rest(); return }
             media = s.optInt("mediaSessionId")
             take(s, state)
             events.connected(true)
@@ -269,7 +287,7 @@ class GoogleTv(
         }
         if (s == null) {
             // Finished sessions vanish from the list.
-            if (media != 0 && loadRequest < 0 && answers > ignoreBefore) { media = 0; phase = if (nearEnd()) TvPhase.ENDED else TvPhase.FAILED; events.state(phase, spot(), length) }
+            if (media != 0 && loadRequest < 0 && answers > ignoreBefore) { media = 0; phase = if (nearEnd()) TvPhase.ENDED else TvPhase.FAILED; events.state(phase, spot(), length); rest() }
             return
         }
         val id = s.optInt("mediaSessionId")
@@ -298,6 +316,7 @@ class GoogleTv(
             else -> { media = 0; phase = TvPhase.FAILED }
         } else take(s, state)
         events.state(phase, spot(), length)
+        if (media == 0) rest()
     }
 
     private fun take(s: JSONObject, state: String) {
@@ -323,17 +342,23 @@ class GoogleTv(
     private fun loadNow(atMs: Long, play: Boolean) {
         val i = item ?: return
         check?.cancel(false)
+        pictured = false
+        held.clear()
         slot = 0; length = 0; position = atMs / 1000.0; positionAt = now(); wantPlay = play; phase = TvPhase.LOADING; ignoreBefore = 0
         loadedFrom = me
         val subs = active.takeIf { !i.live }
         given = subs
         shelf.fresh(i.id)
-        if (subs != null) { slot = 1; shelf.put(i.id, slot, vtt(subs)) }
+        if (subs != null) { slot = 1; shelf.put(i.id, slot, vtt(subs)); held += Held(subs, slot) }
         val url = i.url(me)
         loadedUrl = url
         sent += url
+        val meta = JSONObject().put("metadataType", 0).put("title", i.title).put("subtitle", "ZPlayer · by Huerte")
+        i.posterUrl?.invoke(me)?.let { img ->
+            meta.put("images", JSONArray().put(JSONObject().put("url", img).put("width", 480).put("height", 480)))
+        }
         val m = JSONObject().put("contentId", url).put("contentUrl", url).put("contentType", i.mime).put("streamType", if (i.live) "LIVE" else "BUFFERED")
-            .put("metadata", JSONObject().put("metadataType", 0).put("title", i.title))
+            .put("metadata", meta)
             .put("textTrackStyle", look(subs?.style))
             .put("tracks", JSONArray().apply { if (!i.live) for (n in 1..SLOTS) put(JSONObject().put("trackId", n).put("type", "TEXT").put("subtype", "SUBTITLES").put("trackContentId", i.subtitleUrl(me, n)).put("trackContentType", "text/vtt").put("name", "Subtitle").put("language", "en")) })
         loadRequest = ask(transport ?: throw IOException("Not connected"), MEDIA, JSONObject().put("type", "LOAD").put("media", m).put("autoplay", play).put("activeTrackIds", JSONArray().apply { if (subs != null) put(slot) }).apply { if (atMs > 0 && !i.live) put("currentTime", atMs / 1000.0) })
@@ -350,7 +375,7 @@ class GoogleTv(
     private fun sendRate() { command("SET_PLAYBACK_RATE") { put("playbackRate", speed.toDouble()) } }
     override fun volume(level: Float) = run { if (socket != null) ask("receiver-0", RECEIVER, JSONObject().put("type", "SET_VOLUME").put("volume", JSONObject().put("level", level.coerceIn(0f, 1f).toDouble()))) }
     override fun mute(on: Boolean) = run { if (socket != null) ask("receiver-0", RECEIVER, JSONObject().put("type", "SET_VOLUME").put("volume", JSONObject().put("muted", on))) }
-    override fun halt() = run { check?.cancel(false); item = null; waiting.clear(); loadRequest = -1; command("STOP"); media = 0 }
+    override fun halt() = run { check?.cancel(false); item = null; waiting.clear(); loadRequest = -1; command("STOP"); media = 0; rest() }
 
     override fun subtitles(s: TvSubs?) = run {
         active = s
@@ -363,12 +388,20 @@ class GoogleTv(
         val s = active
         if (s == null) { command("EDIT_TRACKS_INFO") { put("activeTrackIds", JSONArray()) }; return }
         // A change of looks alone needs no new text. The height is part of the text.
-        val has = given
-        if (slot > 0 && has != null && has.lines === s.lines && has.delayMs == s.delayMs && has.style.rows == s.style.rows) { command("EDIT_TRACKS_INFO") { put("activeTrackIds", JSONArray().put(slot)).put("textTrackStyle", look(s.style)) }; return }
+        fun same(a: TvSubs) = a.lines === s.lines && a.delayMs == s.delayMs && a.style.linePct == s.style.linePct && (s.style.linePct < 0 || a.style.lineHeight == s.style.lineHeight)
+        val now = given
+        if (slot > 0 && now != null && same(now)) { command("EDIT_TRACKS_INFO") { put("activeTrackIds", JSONArray().put(slot)).put("textTrackStyle", look(s.style)) }; return }
+        held.firstOrNull { same(it.s) && shelf.fetched(i.id, it.slot) }?.let {
+            check?.cancel(false)
+            slot = it.slot; given = s
+            command("EDIT_TRACKS_INFO") { put("activeTrackIds", JSONArray().put(slot)).put("textTrackStyle", look(s.style)) }
+            return
+        }
         val mine = shelf.next(i.id, SLOTS) ?: return loadNow(spot(), wantPlay)
         slot = mine
         given = s
         shelf.put(i.id, mine, vtt(s))
+        held += Held(s, mine)
         command("EDIT_TRACKS_INFO") { put("activeTrackIds", JSONArray().put(mine)).put("textTrackStyle", look(s.style)) }
         // A TV that doesn't pick up the new slot would show nothing, so as a last resort the video continues with it from the same spot.
         check?.cancel(false)

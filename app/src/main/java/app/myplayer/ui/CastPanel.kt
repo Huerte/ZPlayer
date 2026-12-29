@@ -110,12 +110,21 @@ private fun TvVolume(hub: PlayerHub, tv: app.myplayer.cast.CastPlayer) {
 fun OnTv(hub: PlayerHub, name: String, open: (() -> Unit)? = null) {
     val a = androidx.compose.ui.platform.LocalContext.current as PlayerActivity
     val p = a.app.prefs
-    // Centered between the title and the bottom buttons, also when the phone lies flat.
-    Column(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 52.dp, bottom = 124.dp), Arrangement.Center, Alignment.CenterHorizontally) {
-        Column(if (open != null) Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClickLabel = "TV volume and Stop casting", onClick = open).padding(24.dp, 14.dp) else Modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(Icons.Cast, null, Modifier.size(44.dp), if (hub.tvLinked) MaterialTheme.colorScheme.primary else Color(0x99FFFFFF))
-        Text(if (!hub.tvLinked) "Reconnecting to $name…" else if (hub.buffering) "Loading on $name…" else "Playing on $name", Modifier.padding(top = 10.dp), color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center)
-        hub.tvNote?.let { Text(it, Modifier.padding(top = 6.dp), color = Color(0x99FFFFFF), fontSize = 13.sp, textAlign = TextAlign.Center) }
+    val loadingOnTv = !hub.tvLinked || hub.buffering
+    if (loadingOnTv) {
+        BrandLoading(
+            status = if (!hub.tvLinked) "Connecting to $name…" else "Loading on $name…",
+            note = hub.tvNote,
+            onClick = open,
+        )
+    } else {
+        // Centered between the title and the bottom buttons, also when the phone lies flat.
+        Column(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 52.dp, bottom = 124.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+            Column(if (open != null) Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClickLabel = "TV volume and Stop casting", onClick = open).padding(24.dp, 14.dp) else Modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Cast, null, Modifier.size(44.dp), MaterialTheme.colorScheme.primary)
+                Text("Playing on $name", Modifier.padding(top = 10.dp), color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center)
+                hub.tvNote?.let { Text(it, Modifier.padding(top = 6.dp), color = Color(0x99FFFFFF), fontSize = 13.sp, textAlign = TextAlign.Center) }
+            }
         }
     }
     if (p.askSleep && !sleepsSafely(a)) Ask("Keep casting while the phone sleeps?", "Battery saving can cut off the video when the screen turns off. Android will ask you to allow ZPlayer to keep running.", "Continue", { p.askSleep = false; askBattery(a) }, { p.askSleep = false }, "Not now")

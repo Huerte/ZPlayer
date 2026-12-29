@@ -182,19 +182,22 @@ fun PlayerScreen(a: PlayerActivity) {
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView({ a.host }, Modifier.fillMaxSize()) { it.update(look.ratio, hub.videoWidth, hub.videoHeight, look.zoom, look.mirror, Looks.matrix(look.enhance, look.filter)) }
-        if (hub.tv != null) Box(Modifier.fillMaxSize().background(Color(0xFF101312)))
-        SubtitleLayer(hub, p, grip, a.inPip, controls && !locked && panels.isEmpty() && hub.error == null && !grip.held)
-        if (look.night && hub.tv == null) Box(Modifier.fillMaxSize().background(Color(0x80000000)))
+        if (hub.tv != null || hub.connecting != null) Box(Modifier.fillMaxSize().background(Color(0xFF0B0D10)))
+        if (look.night && hub.tv == null && hub.connecting == null) Box(Modifier.fillMaxSize().background(Color(0x80000000)))
         if (a.inPip) { hub.tv?.let { OnTv(hub, it.name) }; return@Box }
 
         Box(Modifier.fillMaxSize().pointerInput(locked) {
             gestures(p, hub, levels, a, grip, boostShown, { locked }, { controls = !controls; touch++ }, { hint = it }, { look.zoom = (look.zoom * it).coerceIn(0.5f, 6f); hint = Hint("zoom", text = "${(look.zoom * 100).toInt()}%") }, scope)
         })
         CompositionLocalProvider(LocalContentColor provides Color.White) {
-            if (hub.buffering && hub.error == null && hub.tv == null) CircularProgressIndicator(Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.primary)
+            if (hub.error == null) {
+                if (hub.tv != null) OnTv(hub, hub.tv!!.name) { open("cast") }
+                else if (hub.connecting != null) BrandLoading("Connecting to ${hub.connecting}…") { open("cast") }
+            }
+            SubtitleLayer(hub, p, grip, a.inPip, controls && !locked && panels.isEmpty() && hub.error == null && !grip.held, preview = "substyle" in panels)
+            if (hub.buffering && hub.error == null && hub.tv == null && hub.connecting == null) CircularProgressIndicator(Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.primary)
             hint?.let { HintView(it) }
             label?.let { Text(it, Modifier.align(Alignment.Center), fontSize = 26.sp, style = TextStyle(shadow = Shadow(Color.Black, Offset(2f, 2f), 6f))) }
-            if (hub.error == null) hub.tv?.let { OnTv(hub, it.name) { open("cast") } }
             hub.error?.let { ErrorPanel(a, it, Modifier.align(Alignment.Center)) }
 
             AnimatedVisibility(controls && hub.error == null && panels.isEmpty() && hint?.kind !in SWIPES, enter = fadeIn(), exit = fadeOut()) {
@@ -870,13 +873,13 @@ private fun StylePanel(p: Prefs, back: () -> Unit) = Panel("Subtitle style", bac
         }
     } }
     Head("Font color")
-    Swatches(listOf(0xFFFFFFFF, 0xFFFFEB3B, 0xFF80DEEA, 0xFFA5D6A7, 0xFFFFAB91, 0xFFF48FB1, 0xFFBDBDBD, 0xFF000000).map { it.toInt() }, p.subColor) { p.subColor = it }
-    LabeledSlider("Size", p.subSize, 12f..44f, "${p.subSize.toInt()}") { p.subSize = Math.round(it).toFloat() }
-    LabeledSlider("Background", if (p.subBackground) p.subBackAlpha * 100 else 0f, 0f..100f, "${if (p.subBackground) (p.subBackAlpha * 100).toInt() else 0}%") { p.subBackground = it >= 1; p.subBackAlpha = Math.round(it) / 100f }
-    LabeledSlider("Border", p.subBorder / 8 * 100, 0f..100f, "${(p.subBorder / 8 * 100).toInt()}%") { p.subBorder = it / 100 * 8 }
-    LabeledSlider("Position", p.subPosition, 0f..0.8f, "${(p.subPosition * 100).toInt()}%") { p.subPosition = it }
-    SwitchLine("Shadow", null, p.subShadow) { p.subShadow = it }
-    SwitchLine("Bold", null, p.subBold) { p.subBold = it }
+    Swatches(listOf(0xFFFFFFFF, 0xFFFFEB3B, 0xFF80DEEA, 0xFFA5D6A7, 0xFFFFAB91, 0xFFF48FB1, 0xFFBDBDBD, 0xFF000000).map { it.toInt() }, p.subColor) { p.subBuiltIn = false; p.subColor = it }
+    LabeledSlider("Size", p.subSize, 12f..44f, "${p.subSize.toInt()}") { p.subBuiltIn = false; p.subSize = Math.round(it).toFloat() }
+    LabeledSlider("Background", if (p.subBackground) p.subBackAlpha * 100 else 0f, 0f..100f, "${if (p.subBackground) (p.subBackAlpha * 100).toInt() else 0}%") { p.subBuiltIn = false; p.subBackground = it >= 1; p.subBackAlpha = Math.round(it) / 100f }
+    LabeledSlider("Border", p.subBorder / 8 * 100, 0f..100f, "${(p.subBorder / 8 * 100).toInt()}%") { p.subBuiltIn = false; p.subBorder = it / 100 * 8 }
+    LabeledSlider("Position", p.subPosition, 0f..0.8f, "${(p.subPosition * 100).toInt()}%") { p.subBuiltIn = false; p.subPosition = it }
+    SwitchLine("Shadow", null, p.subShadow) { p.subBuiltIn = false; p.subShadow = it }
+    SwitchLine("Bold", null, p.subBold) { p.subBuiltIn = false; p.subBold = it }
     Line("Reset") { p.subColor = -1; p.subSize = 20f; p.subBackground = true; p.subBackAlpha = 1f; p.subBorder = 0f; p.subPosition = 0.04f; p.subShadow = false; p.subBold = false }
 }
 
@@ -972,14 +975,19 @@ private fun BookmarkPanel(a: PlayerActivity, back: () -> Unit) {
 // Subtitles
 
 @Composable
-private fun SubtitleLayer(hub: PlayerHub, p: Prefs, grip: Grip, small: Boolean, raised: Boolean) = BoxWithConstraints(Modifier.fillMaxSize()) {
+private fun SubtitleLayer(hub: PlayerHub, p: Prefs, grip: Grip, small: Boolean, raised: Boolean, preview: Boolean = false) = BoxWithConstraints(Modifier.fillMaxSize()) {
     grip.screen = constraints.maxHeight.toFloat().coerceAtLeast(1f)
     /** A held subtitle stays in sight, even when its line is over. */
     @Composable
     fun Low(text: String, italic: Boolean, bottom: androidx.compose.ui.unit.Dp, scale: Float) {
         var last by remember { mutableStateOf("" to false) }
         if (text.isNotEmpty() && !grip.held) SideEffect { last = text to italic }
-        val (t, i) = if (text.isEmpty() && grip.held) last else text to italic
+        val (t, i) = when {
+            text.isNotEmpty() -> text to italic
+            grip.held && last.first.isNotEmpty() -> last
+            preview -> (last.first.ifEmpty { "Sample Subtitle" }) to last.second
+            else -> "" to false
+        }
         if (t.isEmpty()) return
         DisposableEffect(Unit) { onDispose { grip.box = null } }
         SubText(t, i, p, scale, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom).onGloballyPositioned { grip.box = it.boundsInRoot() })
@@ -989,7 +997,7 @@ private fun SubtitleLayer(hub: PlayerHub, p: Prefs, grip: Grip, small: Boolean, 
     val scale = if (small) 0.4f else 1f
     val lines = hub.externalLines
     if (hub.external != null || hub.inside != null) {
-        if (lines.isNotEmpty() || grip.held) {
+        if (lines.isNotEmpty() || grip.held || preview) {
             val top = lines.filter { it.top }
             val low = lines.filter { !it.top }
             if (top.isNotEmpty()) SubText(top.joinToString("\n") { it.text }, top.first().italic, p, scale, Modifier.align(Alignment.TopCenter).padding(top = maxHeight * 0.04f))
@@ -998,9 +1006,9 @@ private fun SubtitleLayer(hub: PlayerHub, p: Prefs, grip: Grip, small: Boolean, 
         return@BoxWithConstraints
     }
     val cues = hub.cues
-    if (cues.isEmpty() && !grip.held) return@BoxWithConstraints
+    if (cues.isEmpty() && !grip.held && !preview) return@BoxWithConstraints
     val pictures = cues.filter { it.bitmap != null }
-    if (p.subBuiltIn || pictures.isNotEmpty()) {
+    if ((p.subBuiltIn && !preview) || pictures.isNotEmpty()) {
         // Picture subtitles, and text that should keep its own look, go through Media3's painter.
         AndroidView({ c -> androidx.media3.ui.SubtitleView(c).apply { setApplyEmbeddedStyles(true); setApplyEmbeddedFontSizes(true) } }, Modifier.fillMaxSize()) { it.setCues(cues) }
     } else Low(cues.mapNotNull { it.text?.toString()?.trim() }.filter { it.isNotEmpty() }.joinToString("\n"), false, bottom, scale)

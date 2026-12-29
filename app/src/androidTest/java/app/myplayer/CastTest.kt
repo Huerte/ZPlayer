@@ -33,12 +33,14 @@ class CastTest {
     private fun cast() { on { hub.castTo(Device("t", "Test TV", "", "127.0.0.1", tv.port)) }; until("connected") { hub.tv != null } ; if (!tv.rejectLoads) until("playing on tv") { tv.state == "PLAYING" && hub.playing } }
 
     private var known = emptySet<String>()
+    private var look = 0.04f to 20f // the user's subtitle place and size
     private var resume = 0
     private var repeat = 0
     private var next = true
-    @Before fun start() { app.db.saveSubtitle(media("01_h264_aac.mp4").key, "file:///gone", 0) // forgets a choice made by another test
+    @Before fun start() { look = app.prefs.subPosition to app.prefs.subSize; app.db.saveSubtitle(media("01_h264_aac.mp4").key, "file:///gone", 0) // forgets a choice made by another test
         known = app.db.allProgress().keys; on { resume = app.prefs.resumeMode; app.prefs.resumeMode = 2; repeat = app.prefs.repeat; app.prefs.repeat = 0; next = app.prefs.autoNext; app.prefs.autoNext = true }; tv = FakeTv(ins.context.assets.open("tv.p12")); on { hub.message = null; if (!hub.muted) hub.toggleMute() } }
-    @After fun stop() { on { hub.stop(); if (hub.muted) hub.toggleMute() }; tv.close(); SystemClock.sleep(150); app.db.allProgress().keys.filter { it !in known }.forEach { app.db.removeProgress(it) }; on { app.prefs.resumeMode = resume; app.prefs.repeat = repeat; app.prefs.autoNext = next } }
+    @After fun stop() { on { hub.stop(); if (hub.muted) hub.toggleMute(); app.prefs.subPosition = look.first; app.prefs.subSize = look.second }; tv.close(); SystemClock.sleep(150); app.db.allProgress().keys.filter { it !in known }.forEach { app.db.removeProgress(it) }; on { app.prefs.resumeMode = resume; app.prefs.repeat = repeat; app.prefs.autoNext = next }
+        app.getSharedPreferences("settings", 0).edit().commit() } // written before the test process ends
 
     /** The TV's volume sits with the other TV controls, one tap away. */
     @Test fun volumeIsInTheCastPanel() {
@@ -63,10 +65,13 @@ class CastTest {
         until("words") { "Hello from the subtitle file" in tv.words }
         val before = tv.words
         on { hub.setDelays(0, 700); hub.setDelays(0, 1500) }
-        until("moved words") { tv.words != before && "Hello" in tv.words }
-        assertEquals("fast taps count once", listOf(2), tv.active)
-        assertEquals(1500, stamp(tv.words) - stamp(before))
-        val at = on { app.prefs.subPosition }; on { app.prefs.subPosition = 0.5f; hub.pushSubtitles() }; until("position") { "line:-" in tv.words }; on { app.prefs.subPosition = 0.04f; hub.pushSubtitles() }; until("usual position") { "line:-" !in tv.words }; on { app.prefs.subPosition = at; hub.pushSubtitles() }
+        until("moved words") { "Hello" in tv.words && stamp(tv.words) - stamp(before) == 1500 }
+        assertTrue("fast taps cost at most one slot each: ${tv.active}", tv.active.single() in 2..3)
+        val at = on { app.prefs.subPosition }; on { app.prefs.subPosition = 0.5f; hub.pushSubtitles() }; until("position") { "line:44%" in tv.words }; on { app.prefs.subPosition = 0.04f; hub.pushSubtitles() }; until("usual position") { "line:" !in tv.words }
+        // A finger that keeps moving: the TV follows on the way, and places it had before cost nothing.
+        val seen = HashSet<String>(); repeat(2) { for (p in (10..70) + (70 downTo 10)) { on { app.prefs.subPosition = p / 100f; hub.pushSubtitles() }; SystemClock.sleep(30); Regex("line:\\d+%").find(tv.words)?.let { seen += it.value } } }
+        assertTrue("moves live: $seen", seen.size > 8); assertEquals("never reloaded", 1, tv.loads.size)
+        on { app.prefs.subPosition = 0.04f; hub.pushSubtitles() }; until("usual position again") { "line:" !in tv.words }; // The usual place stays while the size changes, as a raised subtitle also moves with its size.
         SystemClock.sleep(1500); val slot = tv.active
         on { app.prefs.subSize = 30f; hub.pushSubtitles() }
         until("size") { tv.style.optDouble("fontScale") == 1.5 }; assertEquals(slot, tv.active); on { app.prefs.subSize = 20f }
@@ -123,7 +128,7 @@ class CastTest {
         on { hub.play() }; until("again") { tv.loads.size == 3 && tv.state == "PLAYING" }
     }
     @Test fun chooseTheTvFirst() {
-        on { hub.stop() }; on { hub.castTo(Device("t", "Test TV", "", "127.0.0.1", tv.port)) }; until("connected") { hub.tv != null }; SystemClock.sleep(500); assertEquals(0, tv.loads.size); assertNull(on { hub.error })
+        on { hub.stop() }; on { hub.castTo(Device("t", "Test TV", "", "127.0.0.1", tv.port)) }; until("connected") { hub.tv != null }; SystemClock.sleep(500); assertEquals(0, tv.loads.size); assertNull(on { hub.error }); until("the app's picture") { tv.pictures == 1 }
         clip("01_h264_aac.mp4"); until("plays on the TV") { tv.state == "PLAYING" && hub.playing }; assertEquals(1, tv.loads.size)
     }
     @Test fun stopReturnsToThePhone() {

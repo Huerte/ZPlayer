@@ -34,6 +34,7 @@ class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, 
     private var loud by androidx.compose.runtime.mutableFloatStateOf(0.5f)
     private var levelSet = 0L
     private var over = false
+    private var retried = 0L
     val name get() = tv.name
 
     private fun now() = SystemClock.elapsedRealtime()
@@ -56,8 +57,19 @@ class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, 
             TvPhase.PAUSED -> { this.phase = Player.STATE_READY; wantPlay = false }
             TvPhase.LOADING -> this.phase = Player.STATE_BUFFERING
             TvPhase.ENDED -> { if (length > 0) at = length; this.phase = Player.STATE_ENDED }
-            TvPhase.FAILED -> { this.phase = Player.STATE_IDLE; error = PlaybackException("The TV can't play this", null, PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) }
+            // A channel often fails once and works again right away.
+            TvPhase.FAILED -> if (loaded?.live == true && (retried == 0L || now() - retried > 60_000) && item != null) { retried = now(); again() } else { this.phase = Player.STATE_IDLE; error = PlaybackException("The TV can't play this", null, PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) }
         }
+    }
+
+    private fun again() { val t = share(item ?: return) ?: return; loaded = t; phase = Player.STATE_BUFFERING; running = false; tv.load(t, 0, wantPlay, subs()) }
+
+    /** The phone found out that the channel is dead, which the TV would only notice much later. */
+    fun offAir(i: TvItem) = main {
+        if (loaded !== i || phase == Player.STATE_IDLE) return@main
+        at = spot(); running = false; loaded = null; phase = Player.STATE_IDLE
+        error = PlaybackException("Off air", null, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
+        tv.halt()
     }
 
     fun refreshSubtitles() { if (!over) tv.subtitles(subs()) }
@@ -95,6 +107,7 @@ class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, 
         val t = share(i)
         if (t == null) { phase = Player.STATE_IDLE; error = PlaybackException("The TV can't open this", null, PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED); return done() }
         loaded = t
+        retried = 0
         phase = Player.STATE_BUFFERING
         running = false
         tv.load(t, at, wantPlay, subs())
