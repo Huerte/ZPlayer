@@ -74,13 +74,13 @@ class MainActivity : ComponentActivity() {
         setTheme(R.style.AppTheme)
         super.onCreate(savedInstanceState)
         setContent {
-            val theme = themes.getOrElse(app.prefs.theme) { themes[0] }
-            LaunchedEffect(theme) {
+            val theme = resolveTheme(app.prefs)
+            LaunchedEffect(theme.dark) {
                 val none = android.graphics.Color.TRANSPARENT
                 val bars = if (theme.dark) SystemBarStyle.dark(none) else SystemBarStyle.light(none, none)
                 enableEdgeToEdge(bars, bars)
             }
-            MyTheme(app.prefs.theme) {
+            MyTheme(theme) {
                 val videosLoaded = app.library.videos.collectAsState().value != null
                 var introTimedOut by rememberSaveable { mutableStateOf(false) }
                 LaunchedEffect(Unit) {
@@ -163,7 +163,7 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent(this, PlayerActivity::class.java).setAction("link").setData(Uri.parse(url.trim())))
     }
 
-    fun playMusic(list: List<Media>, at: Int) { app.hub.play(list, at); nav.go(Screen.NowPlaying) }
+    fun playMusic(list: List<Media>, at: Int) { app.hub.play(list, at) }
 
     fun share(items: List<Media>) {
         val uris = ArrayList(items.filter { it.uri.scheme == "content" }.map { it.uri })

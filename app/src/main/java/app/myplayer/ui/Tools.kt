@@ -248,7 +248,7 @@ fun SettingsScreen(a: MainActivity) = Column {
     Bar("Settings", a.nav::back)
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Line("Hidden folders", "Folders you hid from the lists", Icons.FindFile, end = arrow) { a.nav.go(Screen.HiddenFolders) }
-        Line("Theme", themes.getOrElse(a.app.prefs.theme) { themes[0] }.name, Icons.Shirt, end = arrow) { a.nav.go(Screen.Themes) }
+        Line("Theme", resolveTheme(a.app.prefs).name, Icons.Shirt, end = arrow) { a.nav.go(Screen.Themes) }
         HorizontalDivider(Modifier.padding(vertical = 8.dp), 0.5.dp)
         Line("General", "History and hidden files", Icons.Settings, end = arrow) { go("General") }
         Line("Video", "Buttons, gestures and how videos play", Icons.Clapper, end = arrow) { go("Video") }
@@ -348,13 +348,54 @@ fun HiddenFoldersScreen(a: MainActivity) {
 
 @Composable
 fun ThemesScreen(a: MainActivity) = Column {
+    val p = a.app.prefs
+    val isCustom = p.theme == CUSTOM_THEME
+    val preview = AppTheme("Custom", customBacks.getOrElse(p.customBg) { customBacks[0] }.back, customBacks.getOrElse(p.customBg) { customBacks[0] }.card, customAccents.getOrElse(p.customAccent) { customAccents[0] }, customBacks.getOrElse(p.customBg) { customBacks[0] }.dark)
     Bar("Theme", a.nav::back)
     LazyColumn {
+        item {
+            Section("Presets")
+        }
         items(themes.size) { i ->
             val t = themes[i]
-            Line(t.name, if (a.app.prefs.theme == i) "In use" else null, selected = a.app.prefs.theme == i, end = {
+            Line(t.name, if (p.theme == i) "In use" else null, selected = p.theme == i, end = {
                 Row(Modifier.clip(RoundedCornerShape(8.dp)).background(Color.Gray).padding(1.dp).clip(RoundedCornerShape(7.dp))) { listOf(t.back, t.card, t.accent).forEach { Box(Modifier.size(28.dp).background(it)) } }
-            }) { a.app.prefs.theme = i }
+            }) { p.theme = i }
+        }
+        item {
+            HorizontalDivider(Modifier.padding(top = 8.dp), thickness = 0.5.dp)
+            Section("Custom palette")
+            Line("Custom", if (isCustom) "In use" else "Pick a background and accent", selected = isCustom, end = {
+                Row(Modifier.clip(RoundedCornerShape(8.dp)).background(Color.Gray).padding(1.dp).clip(RoundedCornerShape(7.dp))) { listOf(preview.back, preview.card, preview.accent).forEach { Box(Modifier.size(28.dp).background(it)) } }
+            }) { p.theme = CUSTOM_THEME }
+            Text("Background", Modifier.padding(start = 16.dp, top = 8.dp, bottom = 6.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(10.dp)) {
+                customBacks.forEachIndexed { i, bg ->
+                    val on = isCustom && p.customBg == i
+                    Box(
+                        Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(bg.back)
+                            .border(if (on) 2.5.dp else 1.dp, if (on) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f), CircleShape)
+                            .clickable { p.customBg = i; p.theme = CUSTOM_THEME },
+                    )
+                }
+            }
+            Text("Accent", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp), Arrangement.spacedBy(10.dp)) {
+                customAccents.forEachIndexed { i, c ->
+                    val on = isCustom && p.customAccent == i
+                    Box(
+                        Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(c)
+                            .border(if (on) 2.5.dp else 1.dp, if (on) MaterialTheme.colorScheme.onBackground else Color.Transparent, CircleShape)
+                            .clickable { p.customAccent = i; p.theme = CUSTOM_THEME },
+                    )
+                }
+            }
         }
     }
 }

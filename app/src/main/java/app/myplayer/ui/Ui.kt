@@ -61,6 +61,32 @@ import java.util.Locale
 
 class AppTheme(val name: String, val back: Color, val card: Color, val accent: Color, val dark: Boolean = true)
 
+const val CUSTOM_THEME = -1
+
+val customBacks = listOf(
+    AppTheme("Dark", Color(0xFF2A2A2B), Color(0xFF222222), Color.White, true),
+    AppTheme("Midnight", Color(0xFF0B0D10), Color(0xFF14181F), Color.White, true),
+    AppTheme("Black", Color.Black, Color(0xFF111111), Color.White, true),
+    AppTheme("Navy", Color(0xFF101B2E), Color(0xFF16243D), Color.White, true),
+    AppTheme("Forest", Color(0xFF0E2017), Color(0xFF152D21), Color.White, true),
+    AppTheme("Plum", Color(0xFF1F122B), Color(0xFF2B1B3B), Color.White, true),
+    AppTheme("Light", Color(0xFFF5F4F0), Color.White, Color.Black, false),
+    AppTheme("White", Color.White, Color(0xFFF3F4F6), Color.Black, false),
+)
+
+val customAccents = listOf(
+    Color(0xFF0DAC08),
+    Color(0xFF00C48C),
+    Color(0xFF26C6DA),
+    Color(0xFF3D8EF5),
+    Color(0xFF635BFF),
+    Color(0xFFB388FF),
+    Color(0xFFFF7043),
+    Color(0xFFFF4757),
+    Color(0xFFFFB300),
+    Color(0xFF78909C),
+)
+
 val themes = listOf(
     AppTheme("Dark", Color(0xFF2A2A2B), Color(0xFF222222), Color(0xFF0DAC08)),
     AppTheme("Black", Color.Black, Color(0xFF111111), Color(0xFF0DAC08)),
@@ -74,14 +100,27 @@ val themes = listOf(
     AppTheme("Bright blue", Color(0xFFEAF3FF), Color.White, Color(0xFF0B63CE), false),
 )
 
+fun resolveTheme(prefs: app.myplayer.data.Prefs): AppTheme {
+    if (prefs.theme == CUSTOM_THEME) {
+        val bg = customBacks.getOrElse(prefs.customBg) { customBacks[0] }
+        val accent = customAccents.getOrElse(prefs.customAccent) { customAccents[0] }
+        return AppTheme("Custom", bg.back, bg.card, accent, bg.dark)
+    }
+    return themes.getOrElse(prefs.theme) { themes[0] }
+}
+
+private fun onAccent(c: Color): Color {
+    val lum = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue
+    return if (lum > 0.62f) Color(0xFF141414) else Color.White
+}
+
 @Composable
-fun MyTheme(index: Int, content: @Composable () -> Unit) {
-    val t = themes.getOrElse(index) { themes[0] }
+fun MyTheme(t: AppTheme, content: @Composable () -> Unit) {
     val on = if (t.dark) Color(0xFFE6E6E6) else Color(0xFF222222)
     val quiet = if (t.dark) Color(0xFF8E8E8E) else Color(0xFF757575)
     val base = if (t.dark) darkColorScheme() else lightColorScheme()
     val c = base.copy(
-        primary = t.accent, onPrimary = Color.White, secondary = t.accent,
+        primary = t.accent, onPrimary = onAccent(t.accent), secondary = t.accent,
         background = t.back, surface = t.back, onBackground = on, onSurface = on, onSurfaceVariant = quiet,
         surfaceVariant = t.card, surfaceContainer = t.card, surfaceContainerLow = t.card, surfaceContainerHigh = t.card, surfaceContainerHighest = t.card, surfaceContainerLowest = t.back,
         primaryContainer = t.accent.copy(alpha = 0.22f), onPrimaryContainer = on, secondaryContainer = t.accent.copy(alpha = 0.22f), onSecondaryContainer = on,

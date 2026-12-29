@@ -766,6 +766,8 @@ private fun NowPlayingScreen(a: MainActivity) {
                 Row(Modifier.height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Btn(Icons.Back, "Back", onClick = a.nav::back); Spacer(Modifier.weight(1f))
                     if (words && hasLyrics) LyricsMenu(a.app, m, { covered = it }) { sheet = "lyrics" }
+                    Pill(speedText(hub.speed), hub.speed != 1f, side = 11) { sheet = "speed" }
+                    Spacer(Modifier.width(6.dp))
                     Pill("Lyrics", words) { words = !words }
                     Btn(Icons.Equalizer, "Equalizer") { a.nav.go(Screen.EqualizerView) }
                 }
@@ -811,9 +813,8 @@ private fun NowPlayingScreen(a: MainActivity) {
                     Btn(Icons.Next, "Next", size = 32) { hub.next() }
                     Btn(Icons.Playlist, "Playing queue", size = 26) { sheet = "queue" }
                 }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 19.dp).padding(bottom = 26.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 26.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     SkipBtn(-a.app.prefs.seekSeconds) { hub.seekBy(-a.app.prefs.seekSeconds * 1000L) }
-                    Text("${speedText(hub.speed)}", Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0x33FFFFFF)).clickable { sheet = "speed" }.padding(10.dp, 3.dp), fontSize = 12.sp)
                     SkipBtn(a.app.prefs.seekSeconds) { hub.seekBy(a.app.prefs.seekSeconds * 1000L) }
                 }
                 } }

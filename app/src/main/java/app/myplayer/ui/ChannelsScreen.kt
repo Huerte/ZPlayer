@@ -186,7 +186,7 @@ fun ChannelsScreen(a: MainActivity) {
                 Pill("+ Add", false) { dialog = "add" }
             }
         }
-        lib.problem?.let { Text(it, Modifier.fillMaxWidth().clickable { lib.problem = null }.padding(16.dp, 8.dp), color = Color(0xFFFF8A80), fontSize = 13.sp) }
+        lib.problem?.let { Text(it, Modifier.fillMaxWidth().clickable { lib.problem = null }.padding(16.dp, 8.dp), color = Color(0xFFFF8A80), fontSize = 13.sp, textAlign = TextAlign.Center) }
         if (lib.loading && shown != null) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         val now = shown
         Pull(Modifier.weight(1f).fillMaxWidth(), lib::reload) {

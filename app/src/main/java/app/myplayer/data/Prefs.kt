@@ -25,7 +25,9 @@ class Prefs(context: Context) {
     private fun str(k: String, d: String) = Pref(k, { sp.getString(k, d)!! }) { sp.edit().putString(k, it).apply() }
 
     // Look
-    var theme by int("theme", 0)            // index into ui.themes
+    var theme by int("theme", 0)            // index into ui.themes, or -1 for custom
+    var customBg by int("customBg", 0)      // index into ui.customBacks
+    var customAccent by int("customAccent", 0) // index into ui.customAccents
     var layout by int("layout", 0)          // 0 list, 1 grid, 2 full title
     var sort by int("sort", 1)              // 0 name, 1 date, 2 size, 3 length
     var sortDesc by bool("sortDesc", true)

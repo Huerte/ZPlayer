@@ -259,8 +259,8 @@ fun LyricsSearch(app: App, m: Media, close: () -> Unit) {
             Pill(if (busy) "Searching…" else "Search", true) { find() }
             Btn(Icons.Swap, "Swap song and artist") { val t = title; title = artist; artist = t; find() }
         }
-        problem?.let { Text(it, Modifier.padding(16.dp, 4.dp), color = Color(0xFFFF8A80), fontSize = 14.sp) }
-        if (found?.isEmpty() == true) Text("No lyrics found for this. Try just the song name, or a few words of it.", Modifier.padding(16.dp, 4.dp), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        problem?.let { Text(it, Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp), color = Color(0xFFFF8A80), fontSize = 14.sp, textAlign = TextAlign.Center) }
+        if (found?.isEmpty() == true) Text("No lyrics found for this. Try just the song name, or a few words of it.", Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
             items(found.orEmpty(), { it.id }) { f ->
                 Line("${f.title} · ${f.artist}", listOf(f.album, time(f.seconds * 1000L), if (f.synced.isNotBlank()) "Follows the song" else "Text only").filter { it.isNotEmpty() }.joinToString(" · ")) {

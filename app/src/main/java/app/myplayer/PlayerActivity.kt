@@ -41,6 +41,8 @@ import app.myplayer.player.VideoHost
 import app.myplayer.ui.MyTheme
 import app.myplayer.ui.PlayerScreen
 import app.myplayer.ui.ToastOverlay
+import app.myplayer.ui.resolveTheme
+import app.myplayer.ui.themes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,7 +80,7 @@ class PlayerActivity : ComponentActivity() {
         if (savedInstanceState == null) handle(intent)
         requestedOrientation = orientation()
         setContent {
-            MyTheme(if (app.prefs.theme in listOf(2, 3, 9)) 0 else app.prefs.theme) {
+            MyTheme(resolveTheme(app.prefs).let { if (it.dark) it else themes[0] }) {
                 LaunchedEffect(hub.onVlc, hub.tv == null) { engineChanged() }
                 LaunchedEffect(hub.current == null) { if (hub.current == null) finish() }
                 LaunchedEffect(hub.playing, inPip, hub.videoWidth, hub.tv == null) {
