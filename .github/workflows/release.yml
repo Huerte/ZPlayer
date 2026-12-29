@@ -52,11 +52,17 @@ jobs:
           SUBSOURCE_KEY: ${{ secrets.SUBSOURCE_KEY }}
         run: |
           [ -n "$SIGNING_KEY" ] || { echo "::error::The SIGNING_KEY secret is missing"; exit 1; }
+          # Gradle looks for the key here only if told: on GitHub's runners it would otherwise make a new one for every build.
+          export ANDROID_USER_HOME="$HOME/.android"
           mkdir -p ~/.android
           echo "$SIGNING_KEY" | base64 -d > ~/.android/debug.keystore
           printf 'opensubtitles.releaseKey=%s\nsubsource.key=%s\n' "$OPENSUBTITLES_KEY" "$SUBSOURCE_KEY" > local.properties
           ./gradlew :app:testReleaseUnitTest :app:assembleRelease -PpublicBuild -PappVersion="$TAG"
           cp app/build/outputs/apk/release/app-release.apk ZPlayer.apk
+          # An APK signed with any other key could not update the app on anyone's phone.
+          want=$(keytool -exportcert -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
+          got=$("$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs ZPlayer.apk | grep -m1 SHA-256 | awk '{print $NF}')
+          [ "$want" = "$got" ] || { echo "::error::The APK is not signed with SIGNING_KEY"; exit 1; }
       - name: Attach to the release
         if: steps.look.outputs.build == 'yes'
         run: gh release upload "$TAG" ZPlayer.apk
