@@ -83,7 +83,7 @@ class PlayerActivity : ComponentActivity() {
             MyTheme(resolveTheme(app.prefs).let { if (it.dark) it else themes[0] }) {
                 LaunchedEffect(hub.onVlc, hub.tv == null) { engineChanged() }
                 LaunchedEffect(hub.current == null) { if (hub.current == null) finish() }
-                LaunchedEffect(hub.playing, inPip, hub.videoWidth, hub.tv == null) {
+                LaunchedEffect(hub.playing, going, inPip, hub.videoWidth, hub.tv == null) {
                     // The TV shows the picture while casting, so the phone may sleep.
                     if (hub.playing && hub.tv == null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     if (canPip()) runCatching { setPictureInPictureParams(pipParams()) }
@@ -112,6 +112,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handle(intent); requestedOrientation = orientation() }
 
     private fun handle(i: Intent) {
+        fromOutside = (i.action == Intent.ACTION_VIEW || i.action == Intent.ACTION_SEND) && !i.getBooleanExtra("own", false)
         @Suppress("DEPRECATION")
         val uri: Uri? = if (i.action == Intent.ACTION_SEND) i.getParcelableExtra(Intent.EXTRA_STREAM) else i.data
         // Private files can only be opened from inside the app.
@@ -183,6 +184,9 @@ class PlayerActivity : ComponentActivity() {
 
     // Floating window
 
+    /** Not paused. A stream that is still loading counts, though nothing is moving yet. */
+    private val going get() = hub.wantsPlay && !hub.ended && hub.error == null
+
     fun canPip() = packageManager.hasSystemFeature("android.software.picture_in_picture")
 
     private fun pipParams(): PictureInPictureParams {
@@ -190,29 +194,52 @@ class PlayerActivity : ComponentActivity() {
             PendingIntent.getBroadcast(this, code, Intent(PIP).setPackage(packageName).putExtra("do", code), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         val b = PictureInPictureParams.Builder().setActions(listOf(
             action(0, "Previous", android.R.drawable.ic_media_previous),
-            if (hub.playing) action(1, "Pause", android.R.drawable.ic_media_pause) else action(1, "Play", android.R.drawable.ic_media_play),
+            if (going) action(1, "Pause", android.R.drawable.ic_media_pause) else action(1, "Play", android.R.drawable.ic_media_play),
             action(2, "Next", android.R.drawable.ic_media_next),
         ))
         // Android only accepts shapes between 1:2.39 and 2.39:1.
         if (hub.videoWidth > 0 && hub.videoHeight > 0) b.setAspectRatio(Rational(((hub.videoWidth.toFloat() / hub.videoHeight).coerceIn(0.42f, 2.38f) * 1000).toInt(), 1000))
-        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(app.prefs.autoPip && hub.playing && hub.tv == null)
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(app.prefs.autoPip && going && hub.tv == null)
         return b.build()
     }
 
     /** Back to the list. A playing video shrinks into the floating window instead of closing. */
     fun leave() {
-        val shrink = app.prefs.keepPlaying && hub.tv == null && hub.playing && hub.current?.audio == false && canPip()
-        if (!shrink || !runCatching { enterPictureInPictureMode(pipParams()) }.getOrDefault(false)) { finish(); return }
-        // A video opened from another app goes back there.
-        if (intent.action != Intent.ACTION_VIEW && intent.action != Intent.ACTION_SEND) startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        val shrink = app.prefs.keepPlaying && hub.tv == null && going && hub.current?.audio == false && canPip()
+        if (!shrink || !runCatching { enterPictureInPictureMode(pipParams()) }.getOrDefault(false)) { close(); return }
+        // A video opened from another app goes back there, even with the library open underneath.
+        if (fromOutside) { MainActivity.open?.get()?.moveTaskToBack(true); return }
+        // With no library in another task, a plain start would put it inside the floating window.
+        val elsewhere = MainActivity.open?.get()?.let { !it.isDestroyed && it.taskId != taskId } == true
+        showLibrary(if (elsewhere) 0 else Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
     }
+
+    private fun showLibrary(extra: Int = 0) = startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or extra))
+
+    private fun close() {
+        if (fromOutside) { if (!isTaskRoot) moveTaskToBack(true) } else if (isTaskRoot) showLibrary()
+        finish()
+    }
+
+    /** True from the moment another app hands us a video until the user goes elsewhere. */
+    private var fromOutside = false
+    private var ownScreen = false
+
+    // A file picker or share sheet opened from the player isn't the user leaving.
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: android.os.Bundle?) {
+        ownScreen = true
+        super.startActivityForResult(intent, requestCode, options)
+    }
+
+    override fun onResume() { super.onResume(); ownScreen = false }
 
     /** Closed with X or dragged away: the video ends for good and leaves no bar behind. Its position is kept for next time. */
     private fun windowClosed() {
         inPip = false
         if (hub.tv == null && hub.current?.audio != true) hub.stop() // a song started meanwhile plays on
         hub.floating = false
-        if (!isFinishing) finishAndRemoveTask()
+        // The library shares the player's task, so only a task holding nothing but the player may go.
+        if (!isFinishing) { if (isTaskRoot) finishAndRemoveTask() else finish() }
     }
 
     fun floatWindow() {
@@ -222,7 +249,8 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT < 31 && app.prefs.autoPip && hub.playing && hub.tv == null && canPip()) floatWindow()
+        if (!ownScreen) fromOutside = false
+        if (Build.VERSION.SDK_INT < 31 && app.prefs.autoPip && !ownScreen && going && hub.tv == null && canPip()) floatWindow()
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
@@ -231,7 +259,14 @@ class PlayerActivity : ComponentActivity() {
         if (!isInPictureInPictureMode && !shown && inPip && newest === this) { windowClosed(); return }
         // Some phones send this just before onStop, so inPip is cleared a moment later, when we're surely back.
         hub.floating = isInPictureInPictureMode
-        if (isInPictureInPictureMode) inPip = true else host.postDelayed({ inPip = false }, 300)
+        if (isInPictureInPictureMode) inPip = true else host.postDelayed({
+            inPip = false
+            if (shown && !isInPictureInPictureMode && !isFinishing) {
+                // Opened up again: the user is in ZPlayer now, so Back leads to the library.
+                fromOutside = false
+                if (isTaskRoot) MainActivity.makeWay(taskId)
+            }
+        }, 300)
     }
 
     // Extras

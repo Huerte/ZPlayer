@@ -159,6 +159,24 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     private var ticker: Job? = null
     private var probe: Job? = null
 
+    // A channel that was playing and drops is opened again, waiting longer each time.
+    private var aired = false
+    private var drops = 0
+    private var steady = 0L
+    private var again: Job? = null
+
+    private fun reconnect(): Boolean {
+        if (!aired || tv != null || drops >= 6) return false
+        val wait = (1000L shl drops++).coerceAtMost(15_000)
+        val i = index
+        val m = current
+        steady = 0
+        message = "Reconnecting…"
+        again?.cancel()
+        again = scope.launch { delay(wait); if (index == i && current == m) open(i, from = 0, onlyVlc = onVlc, forceSoftware = software, start = player.playWhenReady) }
+        return true
+    }
+
     private val listener = object : Player.Listener {
         override fun onEvents(p: Player, events: Player.Events) { if (p === player) sync() }
         override fun onPlayerError(e: PlaybackException) = failed(e)
@@ -247,10 +265,12 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         val newItem = i != index || from == null
         index = i
         error = null
+        again?.cancel()
         cues = emptyList()
         externalLines = emptyList()
         inside = null; settled = false; settle?.cancel()
         if (newItem) {
+            aired = false; drops = 0; steady = 0
             reading?.cancel()
             cancelSync()
             subtitlesOff = false
@@ -288,11 +308,14 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
 
         val item = MediaItem.Builder().setMediaId(m.key).setUri(m.uri).setMediaMetadata(
             about(m)
-        ).build()
+        )
+            // Stays a little behind a broadcast, so a slow moment on the network doesn't stop the picture.
+            .setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(15_000).build()).build()
         if (!useVlc && !onTv) exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverrides()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, external != null)
             .setPreferredAudioLanguages(*Languages.spellings(prefs.audioLanguage)).setPreferredTextLanguages(*Languages.spellings(prefs.subtitleLanguage)).build()
-        player.setMediaItem(item, at)
+        // Position 0 of a broadcast is the oldest part still online, about to vanish. No position means "now".
+        if (at == 0L) player.setMediaItem(item) else player.setMediaItem(item, at)
         player.setPlaybackSpeed(speed)
         player.playWhenReady = go
         player.prepare()
@@ -353,6 +376,9 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
 
     private fun failed(e: PlaybackException) {
         val m = current ?: return
+        // Fell too far behind a broadcast: jump back to the present.
+        if (e.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && !onVlc && tv == null) { player.seekToDefaultPosition(); player.prepare(); return }
+        if (reconnect()) return
         val reason = missing(m, e)
         tv?.let { saveProgress(); error = reason ?: if (m.live) "${it.name} can't play this channel. Try another one." else "${it.name} doesn't support this file's format. Stop casting to watch it on the phone, or try an MP4 version."; return }
         if (reason == null && !triedVlc) { switchToVlc(software = e.errorCode in 4000..4999); return }
@@ -377,7 +403,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         }
     }
 
-    fun retry() { if (current != null) open(index, from = position, onlyVlc = onVlc, forceSoftware = software) }
+    fun retry() { drops = 0; if (current != null) open(index, from = if (aired) 0 else position, onlyVlc = onVlc, forceSoftware = software) }
 
     @JvmName("chooseSoftware") fun setSoftware(on: Boolean) {
         if (tv != null) { message = "The TV decodes the video itself."; return }
@@ -435,6 +461,8 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     private fun finished() {
         saveProgress()
         if (sleepAfterThis) { sleepAfterThis = false; player.pause(); return }
+        // A broadcast has no end, so this is the connection closing.
+        if (reconnect()) return
         // Posted, because the next item can't be opened inside the engine's own callback.
         when {
             prefs.repeat == Repeat.ONE -> scope.launch { seekTo(0); player.play() }
@@ -445,6 +473,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
 
     fun stop() {
         saveProgress()
+        again?.cancel()
         ticker?.cancel()
         reading?.cancel()
         cancelSync()
@@ -478,6 +507,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
                 if (player.isPlaying) {
                     position = player.currentPosition
                     if (duration <= 0) sync()
+                    if (isLive()) { aired = true; steady += 150; if (steady > 30_000) drops = 0 }
                     if (loopB in 1..position) seekTo(loopA)
                     showLines()
                     if (SystemClock.elapsedRealtime() - lastSave > 5000) saveProgress()

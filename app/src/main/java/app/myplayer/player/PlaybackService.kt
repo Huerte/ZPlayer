@@ -150,7 +150,8 @@ class PlaybackService : MediaSessionService() {
     /** Tapping the notification returns to the video, or to the app for music. */
     private fun target(hub: PlayerHub): PendingIntent {
         val to = if (hub.current?.audio == true) MainActivity::class.java else PlayerActivity::class.java
-        return PendingIntent.getActivity(this, 0, Intent(this, to).setAction("return").addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        // CLEAR_TOP goes back to the library already open rather than stacking a second one over the player.
+        return PendingIntent.getActivity(this, 0, Intent(this, to).setAction("return").addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     /** Casting needs the phone awake even while the video is paused, and only foreground services are left alone. */

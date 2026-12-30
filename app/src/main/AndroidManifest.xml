@@ -47,7 +47,6 @@
             android:name=".PlayerActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:taskAffinity=""
             android:supportsPictureInPicture="true"
             android:resizeableActivity="true"
             android:theme="@style/PlayerTheme"

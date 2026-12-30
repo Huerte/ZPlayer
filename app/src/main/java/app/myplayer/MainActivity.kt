@@ -47,10 +47,28 @@ import app.myplayer.data.Media
 import app.myplayer.ui.*
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        /** The library that is open, so the player can put it away again after a visit from another app. */
+        var open: java.lang.ref.WeakReference<MainActivity>? = null
+        private var carried: Nav? = null
+
+        /**
+         * A floating window that is opened up again gets a task of its own, which would be a second card in Recents.
+         * The library's card goes, and Back from the player opens it again on the same screen.
+         */
+        fun makeWay(playerTask: Int) {
+            val a = open?.get() ?: return
+            if (a.isDestroyed || a.taskId == playerTask) return
+            // The private folder asks to be unlocked again.
+            carried = a.nav.takeIf { nav -> nav.stack.none { it is Screen.Private } }
+            open = null
+            a.finishAndRemoveTask()
+        }
+    }
     val app get() = App.get(this)
     var canRead by mutableStateOf(false)
     var canWrite by mutableStateOf(false)
-    val nav = Nav()
+    val nav = carried?.also { carried = null } ?: Nav()
 
     private val ask = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refreshAccess() }
     private var onPlaylistPicked: ((Uri, String?) -> Unit)? = null
@@ -65,7 +83,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val pick = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) startActivity(Intent(this, PlayerActivity::class.java).setAction(Intent.ACTION_VIEW).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        if (uri != null) startActivity(Intent(this, PlayerActivity::class.java).setAction(Intent.ACTION_VIEW).setData(uri).putExtra("own", true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
     }
 
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(App.scaled(base))
@@ -73,6 +91,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(R.style.AppTheme)
         super.onCreate(savedInstanceState)
+        open = java.lang.ref.WeakReference(this)
         setContent {
             val theme = resolveTheme(app.prefs)
             LaunchedEffect(theme.dark) {

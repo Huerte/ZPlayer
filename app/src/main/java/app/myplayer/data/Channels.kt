@@ -41,7 +41,7 @@ data class Channel(val name: String, val url: String, val logo: String, val cate
 
 data class StreamList(val name: String, val url: String)
 
-/** The channel library: free public channels from iptv-org, plus the user's own playlists. */
+/** The channel library: iptv-org's public list, plus the user's own playlists. */
 class Channels(private val context: Context, private val prefs: Prefs, private val scope: CoroutineScope) {
     val all = MutableStateFlow<List<Channel>?>(null)
     var loading by mutableStateOf(false); private set
@@ -125,7 +125,7 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
         val saved = file(PUBLIC)
         // A build may carry a starting list in its assets. Without one, the first download fills the library.
         val source = if (saved.exists()) saved.inputStream() else runCatching { context.assets.open("channels.m3u") }.getOrNull()
-        val public = source?.bufferedReader()?.use { parse(it, "") }.orEmpty().filter(::isFree)
+        val public = source?.bufferedReader()?.use { parse(it, "") }.orEmpty().filter(::isListed)
         return own.flatMap { l -> file(l.url).takeIf { it.exists() }?.bufferedReader()?.use { parse(it, l.name) }.orEmpty() } + public
     }
 
@@ -269,16 +269,10 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
             return Locale("", if (code == "UK") "GB" else code).getDisplayCountry(Locale.ENGLISH).takeIf { it != code }.orEmpty()
         }
 
-        private val bareAddress = Regex("""^\w+://\d+\.\d+\.\d+\.\d+""")
         private val someonesLogin = Regex("""(?i)([?&](username|password|user|pass|token)=)|/live/[^/]+/[^/]+/\d+(\.|$)|^\w+://[^/]+/[^/]+/[^/]+/\d+(\.ts|\.m3u8)?$|^\w+://[^/]*@""")
-        private val payTv = Regex("""(?i)\b(HBO|Cinemax|Showtime|Starz|ESPN|beIN|Sky|DAZN|TNT|Canal ?\+|Fox Sports|SuperSport|Eurosport|Star (Sports|Movies|Channel|Life|Plus)|Sony|Zee|Willow|Viaplay|Polsat Sport|Eleven Sports|TyC|Win Sports|Goltv|Movistar|AXN|Warner|Disney|Cartoon Network|Cartoonito|Boomerang|Discovery|National Geographic|Nat Geo|Paramount|AMC|FX|Syfy|TCM|Nick\w*|Comedy Central|MTV|VH1|Animal Planet|TLC|Lifetime|History|Universal|Premier Sports|Setanta|Sport ?TV|Arena Sport|Ziggo|NBA TV|NFL|Astro|Hum|Tring)\b""")
-        private val freeServices = Regex("""(?i)jmp2\.uk|pluto|amagi|samsung|plex|roku|tubi|wurl|xumo|rakuten|stirr|distro|akamai|frequency""")
 
-        /** The public list also carries copies of pay channels and links that use someone's login. Those stay out. */
-        fun isFree(c: Channel): Boolean {
-            if (bareAddress.containsMatchIn(c.url) || someonesLogin.containsMatchIn(c.url) || c.category == "XXX") return false
-            return !payTv.containsMatchIn(c.name) || freeServices.containsMatchIn(c.url.substringAfter("//").substringBefore('/'))
-        }
+        /** The public list is shown as it is, except adult channels and links that use someone's login. */
+        fun isListed(c: Channel) = c.category != "XXX" && !someonesLogin.containsMatchIn(c.url)
     }
 }
 

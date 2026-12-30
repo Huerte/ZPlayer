@@ -56,7 +56,8 @@ fun buildExo(context: Context, delays: Delays, audioSession: Int, vault: Vault, 
     val sources = dataSources(context, vault, http)
 
     return ExoPlayer.Builder(context, renderers)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(sources))
+        // A shaky network gets more tries at each piece before playback gives up.
+        .setMediaSourceFactory(DefaultMediaSourceFactory(sources).setLoadErrorHandlingPolicy(androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(6)))
         // Lowers the volume for short interruptions, and pauses for calls and other players.
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         .setHandleAudioBecomingNoisy(true)

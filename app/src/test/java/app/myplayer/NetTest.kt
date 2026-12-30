@@ -15,7 +15,7 @@ import java.io.File
 
 class NetTest {
     private fun parse(s: String, list: String = "") = Channels.parse(s.reader().buffered(), list)
-    private fun free(name: String, url: String, group: String = "General") = Channels.isFree(Channel(name, url, "", group, "", "", emptyMap(), ""))
+    private fun listed(name: String, url: String, group: String = "General") = Channels.isListed(Channel(name, url, "", group, "", "", emptyMap(), ""))
 
     @Test fun readsNameLogoCountryAndNotes() {
         val c = parse("#EXTM3U\n#EXTINF:-1 tvg-id=\"BBCNews.uk@SD\" tvg-logo=\"https://x/l.png\" group-title=\"News;General\",BBC, News (1080p) [Geo-blocked]\nhttps://a.tv/live.m3u8\n").single()
@@ -32,10 +32,10 @@ class NetTest {
         assertTrue(parse("<html>not a playlist</html>").isEmpty())
         assertEquals(listOf("Channel", "B"), parse("\uFEFF#EXTM3U\r\n#EXTINF:-1,\r\nhttp://a/1\r\nhttp://orphan/2\r\n\r\n#EXTINF:0 group-title=\"\",B\r\nrtmp://b/2\r\n#EXTINF:-1,no address").map { it.name })
     }
-    @Test fun leavesOutPayTvAndOtherPeoplesLogins() {
-        assertFalse(free("HBO 2", "https://rundle.tv/x.m3u8")); assertFalse(free("Any", "http://1.2.3.4:8080/x.m3u8"))
-        assertFalse(free("Any", "http://iptv.tv:80/live/joe/secret/123.ts")); assertFalse(free("Any", "http://iptv.tv:80/joe/secret/123")); assertFalse(free("Any", "https://a.tv/x.m3u8?token=abc")); assertFalse(free("Any", "https://a.tv/x.m3u8", "XXX"))
-        assertTrue(free("Nick Pluto TV", "https://jmp2.uk/plu-1.m3u8")); assertTrue(free("Al Jazeera", "https://live.aljazeera.net/x/index.m3u8")); assertTrue(free("Skyline News", "https://a.tv/x.m3u8"))
+    @Test fun leavesOutOnlyAdultChannelsAndOtherPeoplesLogins() {
+        assertTrue(listed("HBO 2", "https://rundle.tv/x.m3u8")); assertTrue(listed("Any", "http://1.2.3.4:8080/x.m3u8")); assertFalse(listed("Any", "http://1.2.3.4:8080/joe/secret/123"))
+        assertFalse(listed("Any", "http://iptv.tv:80/live/joe/secret/123.ts")); assertFalse(listed("Any", "http://iptv.tv:80/joe/secret/123")); assertFalse(listed("Any", "https://a.tv/x.m3u8?token=abc")); assertFalse(listed("Any", "https://a.tv/x.m3u8", "XXX"))
+        assertTrue(listed("Nick Pluto TV", "https://jmp2.uk/plu-1.m3u8")); assertTrue(listed("Al Jazeera", "https://live.aljazeera.net/x/index.m3u8")); assertTrue(listed("Skyline News", "https://a.tv/x.m3u8"))
     }
     @Test fun buildsALoginAddress() {
         assertEquals("http://tv.example:8080/get.php?username=me&password=p%26s+1&type=m3u_plus&output=m3u8", Channels.login(" tv.example:8080/ ", "me", "p&s 1"))
@@ -43,7 +43,7 @@ class NetTest {
     @Test fun theBundledListIsUsable() {
         val list = File("src/main/assets/channels.m3u"); org.junit.Assume.assumeTrue("no bundled list", list.exists()) // it is optional
         val all = list.bufferedReader().use { Channels.parse(it, "") }
-        assertTrue("${all.size}", all.size > 5000); assertTrue(all.all(Channels::isFree)); assertTrue(all.count { it.country.isNotEmpty() } > all.size * 9 / 10)
+        assertTrue("${all.size}", all.size > 5000); assertTrue(all.all(Channels::isListed)); assertTrue(all.count { it.country.isNotEmpty() } > all.size * 9 / 10)
     }
     @Test fun cleansFileNamesForSearching() {
         assertEquals("Some Movie 2019", OpenSubtitles.cleanName("Some.Movie.2019.1080p.x264-GRP.mkv")); assertEquals("Show S01E02", OpenSubtitles.cleanName("[Group] Show_S01E02_(720p).mp4")); assertEquals("1080p.mp4", OpenSubtitles.cleanName("1080p.mp4").ifEmpty { "" }.let { if (it == "1080p") "1080p.mp4" else it })
