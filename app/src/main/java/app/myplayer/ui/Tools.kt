@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -81,7 +82,7 @@ fun SkipBtn(seconds: Int, onClick: () -> Unit) = Box(Modifier.size(42.dp).clip(C
 }
 
 @Composable
-fun Pill(text: String, on: Boolean, modifier: Modifier = Modifier, side: Int = 14, onClick: () -> Unit) = Box(modifier.height(tall(36)).clip(RoundedCornerShape(18.dp)).background(if (on) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.14f)).clickable(onClick = onClick).padding(horizontal = side.dp), Alignment.Center) {
+fun Pill(text: String, on: Boolean, modifier: Modifier = Modifier, side: Int = 14, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) = Box(modifier.height(tall(36)).clip(RoundedCornerShape(18.dp)).background(if (on) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.14f)).combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(horizontal = side.dp), Alignment.Center) {
     Text(text, color = if (on) Color.White else LocalContentColor.current, fontSize = 14.sp, maxLines = 1, softWrap = false)
 }
 

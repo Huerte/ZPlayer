@@ -6,6 +6,7 @@ package app.myplayer.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,9 +25,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -108,6 +111,11 @@ fun ChannelsScreen(a: MainActivity) {
     var dialog by remember { mutableStateOf("") }
     var renaming by remember { mutableStateOf<StreamList?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var renameBack by remember { mutableStateOf("") }
+    var manageList by remember { mutableStateOf<StreamList?>(null) }
+    var deletingList by remember { mutableStateOf<StreamList?>(null) }
+    var channelMenu by remember { mutableStateOf<Channel?>(null) }
+    val haptic = LocalHapticFeedback.current
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { lib.load() }
@@ -180,10 +188,23 @@ fun ChannelsScreen(a: MainActivity) {
                     if (filtered) TextButton({ clear() }) { Text("Clear", fontSize = 14.sp) }
                     Btn(Icons.UpDown, "Sort", size = 22) { dialog = "order" }
                 }
-            } else if (tab == 3 && lib.lists.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(16.dp, 12.dp, 16.dp, 8.dp), Arrangement.spacedBy(8.dp)) {
-                if (lib.lists.size > 1) Pill("Everything", own.isEmpty()) { own = "" }
-                lib.lists.forEach { l -> Pill(l.name, own == l.name || lib.lists.size == 1) { own = l.name } }
-                Pill("+ Add", false) { dialog = "add" }
+            } else if (tab == 3 && lib.lists.isNotEmpty()) {
+                val activeList = lib.lists.singleOrNull() ?: lib.lists.find { it.name == own }
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), Arrangement.spacedBy(8.dp)) {
+                        if (lib.lists.size > 1) Pill("Everything", own.isEmpty()) { own = "" }
+                        lib.lists.forEach { l ->
+                            Pill(l.name, own == l.name || lib.lists.size == 1, onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                manageList = l
+                            }) { own = l.name }
+                        }
+                        Pill("+ Add", false) { dialog = "add" }
+                    }
+                    Btn(Icons.More, if (activeList != null) "Manage ${activeList.name}" else "Manage channel lists", size = 20) {
+                        if (activeList != null) manageList = activeList else dialog = "lists"
+                    }
+                }
             }
         }
         lib.problem?.let { Text(it, Modifier.fillMaxWidth().clickable { lib.problem = null }.padding(16.dp, 8.dp), color = Color(0xFFFF8A80), fontSize = 13.sp, textAlign = TextAlign.Center) }
@@ -203,7 +224,10 @@ fun ChannelsScreen(a: MainActivity) {
                     LazyColumn(Modifier.fillMaxSize(), state) {
                         now.groups.forEach { (head, list) ->
                             if (head.isNotEmpty()) stickyHeader(key = "head $head", contentType = 0) { Text(head, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).padding(16.dp, 6.dp), color = MaterialTheme.colorScheme.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium) }
-                            items(list, { it.url }, { 1 }) { c -> ChannelRow(c, c.url in favorites, a.app.hub.current?.uri?.toString() == c.url, { lib.toggleFavorite(c.url) }) { play(c) } }
+                            items(list, { it.url }, { 1 }) { c -> ChannelRow(c, c.url in favorites, a.app.hub.current?.uri?.toString() == c.url, { lib.toggleFavorite(c.url) }, onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                channelMenu = c
+                            }) { play(c) } }
                         }
                     }
                     if (p.streamSort < 2 && now.groups.size > 5) Index(now.groups.map { it.first }, Modifier.align(Alignment.CenterEnd)) { h -> scope.launch { state.scrollToItem(now.starts[h] ?: 0) } }
@@ -220,32 +244,121 @@ fun ChannelsScreen(a: MainActivity) {
         "add" -> AddDialog(a, { dialog = "" }) { tab = 3; own = if (lib.lists.size > 1) it else ""; dialog = "" }
         "lists" -> Box2("My channel lists", { dialog = "" }, "Add", "Close", onYes = { dialog = "add" }) {
             if (lib.lists.isEmpty()) Text("Channels you add from a TV provider are listed here.", Modifier.padding(22.dp, 6.dp), color = quiet)
-            lib.lists.forEach { l -> Line(l.name, icon = Icons.Playlist, end = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Btn(Icons.Pencil, "Rename ${l.name}", size = 20) { renaming = l; renameText = l.name; dialog = "rename" }
-                    Btn(Icons.Trash, "Remove ${l.name}", size = 20) { if (own == l.name) own = ""; lib.remove(l) }
-                }
-            }) { tab = 3; own = if (lib.lists.size > 1) l.name else ""; dialog = "" } }
+            lib.lists.forEach { l ->
+                val count = remember(all, l.name) { lib.countInList(l.name) }
+                Line(l.name, sub = listSummary(l, count), icon = Icons.Playlist, end = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Btn(Icons.Pencil, "Rename ${l.name}", size = 20) { renaming = l; renameText = l.name; renameBack = "lists"; dialog = "rename" }
+                        Btn(Icons.Trash, "Delete ${l.name}", size = 20) { deletingList = l }
+                    }
+                }, onLong = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    dialog = ""
+                    manageList = l
+                }) { tab = 3; own = if (lib.lists.size > 1) l.name else ""; dialog = "" }
+            }
         }
         "rename" -> {
             val target = renaming
             val clean = renameText.trim()
             val duplicate = target != null && lib.lists.any { it != target && it.name == clean }
-            Box2("Rename list", { dialog = "lists" }, "Save", enabled = target != null && clean.isNotEmpty() && clean != target.name && !duplicate, onYes = {
+            val focus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            Box2("Rename list", { dialog = renameBack }, "Save", enabled = target != null && clean.isNotEmpty() && clean != target.name && !duplicate, onYes = {
                 if (target != null && lib.rename(target, clean)) {
                     if (own == target.name) own = clean
-                    dialog = "lists"
+                    if (manageList == target) manageList = target.copy(name = clean)
+                    dialog = renameBack
                 }
             }) {
-                Field(renameText, "List name", type = KeyboardType.Text) { renameText = it }
+                Entry(renameText, "List name", Modifier.padding(horizontal = 22.dp, vertical = 6.dp).focusRequester(focus), "List name", type = KeyboardType.Text) { renameText = it }
                 if (duplicate) Text("A list with that name already exists.", Modifier.padding(22.dp, 6.dp), color = Color(0xFFFF8A80), fontSize = 13.sp)
+            }
+        }
+    }
+
+    manageList?.let { l ->
+        val count = remember(all, l.name) { lib.countInList(l.name) }
+        val remote = l.url.startsWith("http://") || l.url.startsWith("https://")
+        Sheet("${l.name} · ${listSummary(l, count)}", { manageList = null }) {
+            Line("Rename", "Change the name shown in My channels", Icons.Pencil) {
+                manageList = null
+                renaming = l
+                renameText = l.name
+                renameBack = ""
+                dialog = "rename"
+            }
+            if (remote) Line("Refresh", "Download the latest channels from this link", Icons.Refresh) {
+                manageList = null
+                lib.load(true)
+            }
+            Line("Delete", "Remove this list and its $count ${if (count == 1) "channel" else "channels"}", Icons.Trash) {
+                manageList = null
+                deletingList = l
+            }
+        }
+    }
+
+    deletingList?.let { l ->
+        val count = remember(all, l.name) { lib.countInList(l.name) }
+        Ask(
+            "Delete \"${l.name}\"?",
+            "This removes the list and its $count ${if (count == 1) "channel" else "channels"} from this phone.",
+            "Delete",
+            onYes = {
+                if (own == l.name) own = ""
+                lib.remove(l)
+                if (lib.lists.size <= 1) own = ""
+                deletingList = null
+                a.app.toast("Deleted ${l.name}")
+            },
+            onNo = { deletingList = null },
+        )
+    }
+
+    channelMenu?.let { c ->
+        val liked = c.url in favorites
+        val ownerList = if (c.list.isNotEmpty()) lib.lists.find { it.name == c.list } else null
+        Sheet(listOf(c.name, c.list.takeIf { it.isNotEmpty() }.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · "), { channelMenu = null }) {
+            Line(if (hub.tv != null) "Play on TV" else "Play", icon = Icons.Play) {
+                channelMenu = null
+                play(c)
+            }
+            Line(
+                if (liked) "Remove from favorites" else "Add to favorites",
+                icon = if (liked) Icons.Heart else Icons.HeartLine,
+            ) {
+                channelMenu = null
+                lib.toggleFavorite(c.url)
+            }
+            if (ownerList != null) {
+                Line("Rename \"${ownerList.name}\"", icon = Icons.Pencil) {
+                    channelMenu = null
+                    renaming = ownerList
+                    renameText = ownerList.name
+                    renameBack = ""
+                    dialog = "rename"
+                }
+                Line("Delete \"${ownerList.name}\"", "Remove the entire list", Icons.Trash) {
+                    channelMenu = null
+                    deletingList = ownerList
+                }
             }
         }
     }
 }
 
+private fun listSummary(l: StreamList, count: Int): String {
+    val channels = "$count ${if (count == 1) "channel" else "channels"}"
+    val source = when {
+        l.url.startsWith("http://") || l.url.startsWith("https://") -> l.url.substringAfter("://").substringBefore('/').substringBefore(':')
+        else -> "Local file"
+    }
+    return if (source.isNotEmpty()) "$channels · $source" else channels
+}
+
 @Composable
-private fun ChannelRow(c: Channel, liked: Boolean, playing: Boolean, onLike: () -> Unit, onClick: () -> Unit) = Row(Modifier.fillMaxWidth().clickable(onClick = onClick).height(tall(64)).padding(start = 16.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun ChannelRow(c: Channel, liked: Boolean, playing: Boolean, onLike: () -> Unit, onLongClick: () -> Unit, onClick: () -> Unit) = Row(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick).height(tall(64)).padding(start = 16.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
     val scheme = MaterialTheme.colorScheme
     ChannelLogo(c.logo, c.name, Modifier.size(72.dp, 46.dp))
     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
