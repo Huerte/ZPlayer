@@ -29,7 +29,7 @@
 | **Video** | Plays most formats, with swipes for volume, brightness and skipping, `Original` / `Fill` / `Stretch` / `1:1` aspect ratios, speed, filters and an equalizer |
 | **Subtitles** | From your phone or downloaded online, with timing you can adjust while watching. Auto-sync fits them to the speech, even when scenes were cut from the video. Drag them to move them, pinch to resize |
 | **Music** | A queue you can reorder, playlists, and lyrics that follow the song. Covers, favorites and repeat are in the notification and on the lock screen |
-| **Network Stream** | Public channels you can search and filter, plus your own `.m3u` / `.m3u8` playlists from a link, a local file, or an Xtream login, with list renaming |
+| **Network Stream** | Public channels you can search and filter, plus your own `.m3u` / `.m3u8` playlists from a link, a local file, or an Xtream login. Long-press saved lists or channels to rename, refresh, or delete with confirmation |
 | **Cast to TV** | Change subtitles and their timing without restarting the video |
 | **Files** | Favorites with filters and search, private folder, trash, history, and a Movies list that picks out your films |
 
