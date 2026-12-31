@@ -159,10 +159,11 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
-    /** Swiping the app away stops it, unless something is playing in the background. */
+    /** Swiping the app away stops it, unless something is playing in the background or another screen is still open. */
     override fun onTaskRemoved(rootIntent: Intent?) {
         val hub = App.get(this).hub
         hub.saveProgress()
+        if (MainActivity.alive() != null || PlayerActivity.isAlive()) return
         if (!hub.player.playWhenReady && hub.tv == null) { hub.stop(); stopSelf() }
     }
 

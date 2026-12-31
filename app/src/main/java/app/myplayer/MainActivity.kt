@@ -52,13 +52,15 @@ class MainActivity : ComponentActivity() {
         var open: java.lang.ref.WeakReference<MainActivity>? = null
         private var carried: Nav? = null
 
+        fun alive(): MainActivity? = open?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+
         /**
          * A floating window that is opened up again gets a task of its own, which would be a second card in Recents.
          * The library's card goes, and Back from the player opens it again on the same screen.
          */
         fun makeWay(playerTask: Int) {
-            val a = open?.get() ?: return
-            if (a.isDestroyed || a.taskId == playerTask) return
+            val a = alive() ?: return
+            if (a.taskId == playerTask) return
             // The private folder asks to be unlocked again.
             carried = a.nav.takeIf { nav -> nav.stack.none { it is Screen.Private } }
             open = null
@@ -132,6 +134,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStart() { super.onStart(); refreshAccess() }
+
+    override fun onDestroy() {
+        if (open?.get() === this) open = null
+        super.onDestroy()
+    }
 
     private fun refreshAccess() {
         val all = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()

@@ -586,7 +586,13 @@ private fun PlaylistHome(a: MainActivity) {
     rename?.let { l -> AskText("Rename", l.name, "OK", onNo = { rename = null }) { if (!db.renamePlaylist(l.id, it)) a.app.toast("You already have a playlist with this name."); rename = null } }
     menu?.let { l ->
         Sheet(l.name, { menu = null }) {
-            Line("Play", icon = Icons.Play) { menu = null; val s = playlistItems(a.app, l.id); val same = s.filter { it.audio == s.first().audio }; if (same.isNotEmpty()) { if (same[0].audio) a.playMusic(same, 0) else a.playVideo(same, 0) } }
+            Line("Play", icon = Icons.Play) {
+                menu = null
+                val s = playlistItems(a.app, l.id)
+                val first = s.firstOrNull() ?: run { a.app.toast("This playlist is empty."); return@Line }
+                val same = s.filter { it.audio == first.audio }
+                if (same[0].audio) a.playMusic(same, 0) else a.playVideo(same, 0)
+            }
             if (l.id != Db.FAVORITES) { Line("Rename", icon = Icons.Pencil) { rename = l; menu = null }; Line("Delete", "The files themselves are kept", Icons.Trash) { db.deletePlaylist(l.id); menu = null } }
         }
     }
@@ -882,7 +888,7 @@ private fun HistoryScreen(a: MainActivity) {
         if (items.isEmpty()) Empty("Videos you play will show up here.") else LazyColumn(Modifier.weight(1f)) {
             items(items, { it.key }) { p ->
                 val m = remember(p.uri) { if (p.uri.startsWith("file://")) app.library.find(p.uri.removePrefix("file://")) else null }
-                val media = m ?: app.channels.find(p.uri)?.media() ?: Media(android.net.Uri.parse(p.uri), p.uri.removePrefix("file://").takeIf { p.uri.startsWith("file://") } ?: "", p.title, 0, p.duration, p.time, p.audio, customKey = p.key)
+                val media = m ?: app.channels.find(p.uri)?.media() ?: Media(android.net.Uri.parse(p.uri), p.uri.removePrefix("file://").takeIf { p.uri.startsWith("file://") } ?: "", p.title, 0, p.duration, p.time, p.audio, customKey = p.key, live = p.duration <= 0 && (p.uri.startsWith("http://") || p.uri.startsWith("https://")))
                 Row(Modifier.fillMaxWidth().clickable { if (media.audio) a.playMusic(listOf(media), 0) else a.playVideo(listOf(media), 0) }.padding(start = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Picture(media, p, Modifier.width(124.dp).aspectRatio(16f / 9))
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {

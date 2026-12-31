@@ -77,7 +77,9 @@ class Db(context: Context, name: String? = "player.db") : SQLiteOpenHelper(conte
         exec("REPLACE INTO progress VALUES(?,?,?,?,?,?,0)", p.key, p.uri, p.title, p.position, p.duration, p.time)
     }
     fun removeProgress(key: String) = exec("DELETE FROM progress WHERE key=?", key)
-    fun clearHistory() { writableDatabase.execSQL("DELETE FROM progress"); changed() }
+    fun removeProgressByUri(uri: String) = exec("DELETE FROM progress WHERE uri=?", uri)
+    fun clearStreamHistory() = exec("DELETE FROM progress WHERE audio=0 AND (uri LIKE 'http://%' OR uri LIKE 'https://%')")
+    fun clearHistory() = exec("DELETE FROM progress WHERE uri NOT LIKE 'vault%'")
 
     // Bookmarks
     fun bookmarks(key: String) = query("SELECT id, position, label FROM bookmark WHERE key=? ORDER BY position", key) { Bookmark(it.getLong(0), it.getLong(1), it.getString(2)) }
@@ -119,6 +121,7 @@ class Db(context: Context, name: String? = "player.db") : SQLiteOpenHelper(conte
         return query("SELECT path FROM hidden") { it.getString(0) }.toSet().also { hiddenCache = it }
     }
     fun setHidden(path: String, hide: Boolean) = if (hide) exec("INSERT OR IGNORE INTO hidden VALUES(?)", path) else exec("DELETE FROM hidden WHERE path=?", path)
+    fun clearHidden() = exec("DELETE FROM hidden")
 
     // Trash
     fun trash() = query("SELECT * FROM trash ORDER BY time DESC") { TrashItem(it.getLong(0), it.getString(1), it.getString(2), it.getLong(3), it.getLong(4)) }

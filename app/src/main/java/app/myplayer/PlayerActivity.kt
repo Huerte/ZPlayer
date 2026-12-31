@@ -82,8 +82,8 @@ class PlayerActivity : ComponentActivity() {
         setContent {
             MyTheme(resolveTheme(app.prefs).let { if (it.dark) it else themes[0] }) {
                 LaunchedEffect(hub.onVlc, hub.tv == null) { engineChanged() }
-                LaunchedEffect(hub.current == null) { if (hub.current == null) finish() }
-                LaunchedEffect(hub.playing, going, inPip, hub.videoWidth, hub.tv == null) {
+                LaunchedEffect(hub.current == null) { if (hub.current == null) close() }
+                LaunchedEffect(hub.playing, going, canShrink, inPip, hub.videoWidth, hub.tv == null) {
                     // The TV shows the picture while casting, so the phone may sleep.
                     if (hub.playing && hub.tv == null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     if (canPip()) runCatching { setPictureInPictureParams(pipParams()) }
@@ -139,6 +139,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (::host.isInitialized) host.removeCallbacks(settlePip)
         unregisterReceiver(pipButtons)
         // Stays at hand in the bar under the list, paused at the same spot.
         if (newest === this && isFinishing && hub.floating) windowClosed()
@@ -184,8 +185,10 @@ class PlayerActivity : ComponentActivity() {
 
     // Floating window
 
-    /** Not paused. A stream that is still loading counts, though nothing is moving yet. */
+    /** Not paused. A stream that is still loading counts for transport state. */
     private val going get() = hub.wantsPlay && !hub.ended && hub.error == null
+    /** Only shrink into PiP once playback has actually started, never on an initial blank loading spinner. */
+    private val canShrink get() = going && hub.hasPlayed
 
     fun canPip() = packageManager.hasSystemFeature("android.software.picture_in_picture")
 
@@ -199,31 +202,69 @@ class PlayerActivity : ComponentActivity() {
         ))
         // Android only accepts shapes between 1:2.39 and 2.39:1.
         if (hub.videoWidth > 0 && hub.videoHeight > 0) b.setAspectRatio(Rational(((hub.videoWidth.toFloat() / hub.videoHeight).coerceIn(0.42f, 2.38f) * 1000).toInt(), 1000))
-        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(app.prefs.autoPip && going && hub.tv == null)
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(app.prefs.autoPip && canShrink && hub.tv == null)
         return b.build()
     }
 
     /** Back to the list. A playing video shrinks into the floating window instead of closing. */
     fun leave() {
-        val shrink = app.prefs.keepPlaying && hub.tv == null && going && hub.current?.audio == false && canPip()
-        if (!shrink || !runCatching { enterPictureInPictureMode(pipParams()) }.getOrDefault(false)) { close(); return }
+        if (hub.error != null) { dismissError(); return }
+        val shrink = app.prefs.keepPlaying && hub.tv == null && canShrink && hub.current?.audio == false && canPip()
+        if (!shrink || !runCatching { enterPictureInPictureMode(pipParams()) }.getOrDefault(false)) {
+            if (!hub.hasPlayed && hub.tv == null && hub.current?.audio == false && !app.prefs.backgroundPlay) hub.stop()
+            close()
+            return
+        }
         // A video opened from another app goes back there, even with the library open underneath.
-        if (fromOutside) { MainActivity.open?.get()?.moveTaskToBack(true); return }
+        if (fromOutside) { MainActivity.alive()?.moveTaskToBack(true); return }
         // With no library in another task, a plain start would put it inside the floating window.
-        val elsewhere = MainActivity.open?.get()?.let { !it.isDestroyed && it.taskId != taskId } == true
+        val elsewhere = MainActivity.alive()?.let { it.taskId != taskId } == true
         showLibrary(if (elsewhere) 0 else Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
     }
 
     private fun showLibrary(extra: Int = 0) = startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or extra))
 
-    private fun close() {
-        if (fromOutside) { if (!isTaskRoot) moveTaskToBack(true) } else if (isTaskRoot) showLibrary()
-        finish()
+    fun dismissError() {
+        hub.clearFailedItem()
+        close()
+    }
+
+    fun close() {
+        if (closing || isFinishing) return
+        if (inPip || isInPictureInPictureMode) { windowClosed(); return }
+        closing = true
+        if (::host.isInitialized) host.removeCallbacks(settlePip)
+        if (fromOutside) {
+            if (isTaskRoot) finishAndRemoveTask() else { moveTaskToBack(true); finish() }
+            return
+        }
+        val library = MainActivity.alive()
+        when {
+            !isTaskRoot -> finish()
+            library != null && library.taskId != taskId -> {
+                showLibrary()
+                finishAndRemoveTask()
+            }
+            else -> {
+                showLibrary()
+                finish()
+            }
+        }
     }
 
     /** True from the moment another app hands us a video until the user goes elsewhere. */
     private var fromOutside = false
     private var ownScreen = false
+    private var closing = false
+
+    private val settlePip = Runnable {
+        inPip = false
+        if (shown && !isInPictureInPictureMode && !isFinishing && !closing) {
+            // Opened up again: the user is in ZPlayer now, so Back leads to the library.
+            fromOutside = false
+            if (isTaskRoot) MainActivity.makeWay(taskId)
+        }
+    }
 
     // A file picker or share sheet opened from the player isn't the user leaving.
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: android.os.Bundle?) {
@@ -235,6 +276,8 @@ class PlayerActivity : ComponentActivity() {
 
     /** Closed with X or dragged away: the video ends for good and leaves no bar behind. Its position is kept for next time. */
     private fun windowClosed() {
+        closing = true
+        if (::host.isInitialized) host.removeCallbacks(settlePip)
         inPip = false
         if (hub.tv == null && hub.current?.audio != true) hub.stop() // a song started meanwhile plays on
         hub.floating = false
@@ -250,23 +293,17 @@ class PlayerActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (!ownScreen) fromOutside = false
-        if (Build.VERSION.SDK_INT < 31 && app.prefs.autoPip && !ownScreen && going && hub.tv == null && canPip()) floatWindow()
+        if (Build.VERSION.SDK_INT < 31 && app.prefs.autoPip && !ownScreen && canShrink && hub.tv == null && canPip()) floatWindow()
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (::host.isInitialized) host.removeCallbacks(settlePip)
         // Leaving the floating window while out of sight means it was closed, not opened up again.
         if (!isInPictureInPictureMode && !shown && inPip && newest === this) { windowClosed(); return }
         // Some phones send this just before onStop, so inPip is cleared a moment later, when we're surely back.
         hub.floating = isInPictureInPictureMode
-        if (isInPictureInPictureMode) inPip = true else host.postDelayed({
-            inPip = false
-            if (shown && !isInPictureInPictureMode && !isFinishing) {
-                // Opened up again: the user is in ZPlayer now, so Back leads to the library.
-                fromOutside = false
-                if (isTaskRoot) MainActivity.makeWay(taskId)
-            }
-        }, 300)
+        if (isInPictureInPictureMode) inPip = true else host.postDelayed(settlePip, 300)
     }
 
     // Extras
@@ -294,5 +331,9 @@ class PlayerActivity : ComponentActivity() {
         contentResolver.openOutputStream(uri)!!.use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private companion object { const val PIP = "app.myplayer.PIP"; private var newest: PlayerActivity? = null }
+    companion object {
+        private const val PIP = "app.myplayer.PIP"
+        private var newest: PlayerActivity? = null
+        fun isAlive(): Boolean = newest?.let { !it.isFinishing && !it.isDestroyed } == true
+    }
 }

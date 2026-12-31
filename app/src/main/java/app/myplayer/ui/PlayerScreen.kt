@@ -170,6 +170,7 @@ fun PlayerScreen(a: PlayerActivity) {
     // With the picture on the TV there is nothing to uncover here.
     LaunchedEffect(controls, touch, hub.playing, hub.tv == null) { if (hub.tv != null) controls = true else if (controls && hub.playing) { delay(4000); controls = false } }
     LaunchedEffect(hub.tv == null) { if (hub.tv != null) { locked = false; if (hub.loopA >= 0) hub.clearLoop() } }
+    LaunchedEffect(hub.error != null) { if (hub.error != null) { locked = false; panels = emptyList(); delayBox = false } }
     LaunchedEffect(controls, locked, panels.isEmpty()) { a.bars(controls && !locked && p.showStatus && panels.isEmpty()) }
     LaunchedEffect(hub.message) { hub.message?.let { a.app.toast(it); hub.message = null } }
     LaunchedEffect(p.subSize, p.subColor, p.subBackground, p.subBackAlpha, p.subBorder, p.subShadow, p.subBold, p.subPosition) { hub.pushSubtitles() }
@@ -184,7 +185,18 @@ fun PlayerScreen(a: PlayerActivity) {
         AndroidView({ a.host }, Modifier.fillMaxSize()) { it.update(look.ratio, hub.videoWidth, hub.videoHeight, look.zoom, look.mirror, Looks.matrix(look.enhance, look.filter)) }
         if (hub.tv != null || hub.connecting != null) Box(Modifier.fillMaxSize().background(Color(0xFF0B0D10)))
         if (look.night && hub.tv == null && hub.connecting == null) Box(Modifier.fillMaxSize().background(Color(0x80000000)))
-        if (a.inPip) { hub.tv?.let { OnTv(hub, it.name) }; return@Box }
+        if (a.inPip) {
+            when {
+                hub.tv != null -> OnTv(hub, hub.tv!!.name)
+                hub.error != null -> Box(Modifier.fillMaxSize().padding(8.dp), Alignment.Center) {
+                    Text("Can't play", color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center)
+                }
+                hub.buffering -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(24.dp), color = MaterialTheme.colorScheme.primary, strokeWidth = 2.dp)
+                }
+            }
+            return@Box
+        }
 
         Box(Modifier.fillMaxSize().pointerInput(locked) {
             gestures(p, hub, levels, a, grip, boostShown, { locked }, { controls = !controls; touch++ }, { hint = it }, { look.zoom = (look.zoom * it).coerceIn(0.5f, 6f); hint = Hint("zoom", text = "${(look.zoom * 100).toInt()}%") }, scope)
@@ -253,7 +265,7 @@ private fun ErrorPanel(a: PlayerActivity, text: String, modifier: Modifier) = Co
     Text(if (a.hub.current?.live == true) "Can't play this channel" else "Can't play this video", fontSize = 20.sp)
     Text(text, Modifier.padding(vertical = 14.dp), color = Color(0xB3FFFFFF), textAlign = TextAlign.Center)
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Pill("Close", false) { a.finish() }
+        Pill("Close", false) { a.dismissError() }
         Pill("Try again", true) { a.hub.retry() }
         if (a.hub.queue.size > 1) Pill("Next", false) { a.hub.next() }
     }

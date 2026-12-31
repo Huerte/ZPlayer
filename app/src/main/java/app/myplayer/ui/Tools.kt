@@ -341,10 +341,18 @@ fun SettingsPage(a: MainActivity, page: String) {
 fun HiddenFoldersScreen(a: MainActivity) {
     val version by a.app.db.version.collectAsState()
     val list = remember(version) { a.app.db.hidden().sorted() }
+    var showAll by remember { mutableStateOf(false) }
     Column {
-        Bar("Hidden folders", a.nav::back)
+        Bar("Hidden folders", a.nav::back) {
+            if (list.isNotEmpty()) TextButton({ showAll = true }) { Text("Show all") }
+        }
         if (list.isEmpty()) Empty("You haven't hidden any folders.") else LazyColumn { items(list) { f -> Line(f.substringAfterLast('/'), f, Icons.Folder, end = { TextButton({ a.app.db.setHidden(f, false) }) { Text("Show") } }) {} } }
     }
+    if (showAll) Ask("Show all folders?", "${list.size} hidden ${if (list.size == 1) "folder" else "folders"} will appear in your lists again.", "Show all", {
+        a.app.db.clearHidden()
+        showAll = false
+        a.app.toast("All folders shown")
+    }, { showAll = false })
 }
 
 @Composable

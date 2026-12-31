@@ -115,6 +115,8 @@ fun ChannelsScreen(a: MainActivity) {
     var manageList by remember { mutableStateOf<StreamList?>(null) }
     var deletingList by remember { mutableStateOf<StreamList?>(null) }
     var channelMenu by remember { mutableStateOf<Channel?>(null) }
+    var clearingRecent by remember { mutableStateOf(false) }
+    var clearingFavorites by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -122,7 +124,13 @@ fun ChannelsScreen(a: MainActivity) {
 
     val favorites = lib.favorites
     val home = remember { homeCountry(a) }
-    val watched = remember(if (tab == 2) version else 0, tab) { if (tab != 2) emptyMap() else a.app.db.history().filter { it.uri.startsWith("http") }.associate { it.uri to it.time } }
+    val watched = remember(version) {
+        buildMap {
+            for (h in a.app.db.history()) {
+                if (h.uri.startsWith("http://") || h.uri.startsWith("https://")) putIfAbsent(h.uri, h.time)
+            }
+        }
+    }
     // Searching always looks through everything, whatever was chosen before.
     val shown by produceState<Shown?>(null, all, tab, topic, country, own, searching, text, p.streamSort, watched, seed, if (tab == 1) favorites else null) {
         val words = if (searching) text.lowercase().split(' ').filter { it.isNotEmpty() } else emptyList()
@@ -172,11 +180,16 @@ fun ChannelsScreen(a: MainActivity) {
             }
             Tabs(listOf("ALL", "FAVORITES", "RECENT", "MINE"), tab) { tab = it }
             if (tab == 0) {
-                val counts = remember(all) { all.orEmpty().groupingBy { it.category }.eachCount() }
-                val names = remember(counts) { TOPICS.filter { it in counts } + counts.keys.filter { it !in TOPICS }.sortedWith(compareBy({ it == "Other" }, { it })) }
+                val uniqueAll = remember(all) { all?.distinctBy { it.url }.orEmpty() }
+                val inCountry = remember(uniqueAll, country) { if (country.isEmpty()) uniqueAll else uniqueAll.filter { it.country == country } }
+                val counts = remember(inCountry) { inCountry.groupingBy { it.category }.eachCount() }
+                val names = remember(counts, topic) {
+                    val present = TOPICS.filter { it in counts } + counts.keys.filter { it !in TOPICS }.sortedWith(compareBy({ it == "Other" }, { it }))
+                    if (topic.isNotEmpty() && topic !in counts) listOf(topic) + present else present
+                }
                 if (names.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 12.dp), Arrangement.spacedBy(8.dp)) {
-                    Pill("Everything", topic.isEmpty()) { topic = "" }
-                    names.forEach { n -> Pill(n, topic == n) { topic = if (topic == n) "" else n } }
+                    CountPill("Everything", inCountry.size, topic.isEmpty()) { topic = "" }
+                    names.forEach { n -> CountPill(n, counts[n] ?: 0, topic == n) { topic = if (topic == n) "" else n } }
                 }
                 Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { Row(Modifier.clip(RoundedCornerShape(18.dp)).clickable { dialog = "country" }.padding(8.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -188,13 +201,28 @@ fun ChannelsScreen(a: MainActivity) {
                     if (filtered) TextButton({ clear() }) { Text("Clear", fontSize = 14.sp) }
                     Btn(Icons.UpDown, "Sort", size = 22) { dialog = "order" }
                 }
+                if (all != null && shown != null && shown!!.flat.isNotEmpty()) {
+                    val count = shown!!.flat.size
+                    Text(
+                        "${fmtCount(count)} ${if (count == 1) "channel" else "channels"}",
+                        Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
+                        fontSize = 12.sp,
+                        color = quiet,
+                    )
+                }
             } else if (tab == 3 && lib.lists.isNotEmpty()) {
                 val activeList = lib.lists.singleOrNull() ?: lib.lists.find { it.name == own }
+                val ownCounts = remember(all) {
+                    all.orEmpty().filter { it.list.isNotEmpty() }.groupBy { it.list }.mapValues { (_, list) -> list.distinctBy { it.url }.size }
+                }
+                val ownTotal = remember(all) {
+                    all.orEmpty().filter { it.list.isNotEmpty() }.distinctBy { it.url }.size
+                }
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), Arrangement.spacedBy(8.dp)) {
-                        if (lib.lists.size > 1) Pill("Everything", own.isEmpty()) { own = "" }
+                        if (lib.lists.size > 1) CountPill("Everything", ownTotal, own.isEmpty()) { own = "" }
                         lib.lists.forEach { l ->
-                            Pill(l.name, own == l.name || lib.lists.size == 1, onLongClick = {
+                            CountPill(l.name, ownCounts[l.name] ?: 0, own == l.name || lib.lists.size == 1, onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 manageList = l
                             }) { own = l.name }
@@ -203,6 +231,28 @@ fun ChannelsScreen(a: MainActivity) {
                     }
                     Btn(Icons.More, if (activeList != null) "Manage ${activeList.name}" else "Manage channel lists", size = 20) {
                         if (activeList != null) manageList = activeList else dialog = "lists"
+                    }
+                }
+                if (all != null && shown != null && shown!!.flat.isNotEmpty()) {
+                    val count = shown!!.flat.size
+                    Text(
+                        "${fmtCount(count)} ${if (count == 1) "channel" else "channels"}",
+                        Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
+                        fontSize = 12.sp,
+                        color = quiet,
+                    )
+                }
+            } else if ((tab == 1 || tab == 2) && shown?.flat?.isNotEmpty() == true) {
+                val count = shown!!.flat.size
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (tab == 1) "${fmtCount(count)} ${if (count == 1) "favorite" else "favorites"}" else "${fmtCount(count)} recent",
+                        Modifier.weight(1f),
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton({ if (tab == 1) clearingFavorites = true else clearingRecent = true }) {
+                        Text(if (tab == 1) "Clear favorites" else "Clear recent", fontSize = 14.sp)
                     }
                 }
             }
@@ -316,8 +366,33 @@ fun ChannelsScreen(a: MainActivity) {
         )
     }
 
+    if (clearingRecent) Ask(
+        "Clear recent channels?",
+        "Your saved local video positions won't be affected.",
+        "Clear",
+        onYes = {
+            a.app.db.clearStreamHistory()
+            clearingRecent = false
+            a.app.toast("Cleared recent channels")
+        },
+        onNo = { clearingRecent = false },
+    )
+
+    if (clearingFavorites) Ask(
+        "Clear favorite channels?",
+        "All favorite channels will be removed from favorites.",
+        "Clear",
+        onYes = {
+            lib.clearFavorites()
+            clearingFavorites = false
+            a.app.toast("Cleared favorite channels")
+        },
+        onNo = { clearingFavorites = false },
+    )
+
     channelMenu?.let { c ->
         val liked = c.url in favorites
+        val inRecent = c.url in watched
         val ownerList = if (c.list.isNotEmpty()) lib.lists.find { it.name == c.list } else null
         Sheet(listOf(c.name, c.list.takeIf { it.isNotEmpty() }.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · "), { channelMenu = null }) {
             Line(if (hub.tv != null) "Play on TV" else "Play", icon = Icons.Play) {
@@ -330,6 +405,11 @@ fun ChannelsScreen(a: MainActivity) {
             ) {
                 channelMenu = null
                 lib.toggleFavorite(c.url)
+            }
+            if (inRecent) Line("Remove from recent", icon = Icons.Close) {
+                channelMenu = null
+                a.app.db.removeProgressByUri(c.url)
+                a.app.toast("Removed from recent")
             }
             if (ownerList != null) {
                 Line("Rename \"${ownerList.name}\"", icon = Icons.Pencil) {
@@ -346,6 +426,36 @@ fun ChannelsScreen(a: MainActivity) {
             }
         }
     }
+}
+
+private fun fmtCount(n: Int): String = String.format(Locale.US, "%,d", n)
+
+@Composable
+private fun CountPill(
+    text: String,
+    count: Int,
+    on: Boolean,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) = Row(
+    modifier
+        .height(tall(36))
+        .clip(RoundedCornerShape(18.dp))
+        .background(if (on) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.14f))
+        .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+        .padding(horizontal = 14.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
+) {
+    Text(text, color = if (on) Color.White else LocalContentColor.current, fontSize = 14.sp, maxLines = 1, softWrap = false)
+    Text(
+        fmtCount(count),
+        color = if (on) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 12.sp,
+        maxLines = 1,
+        softWrap = false,
+    )
 }
 
 private fun listSummary(l: StreamList, count: Int): String {
@@ -417,6 +527,9 @@ private fun LinkDialog(a: MainActivity, close: () -> Unit) {
     fun go(u: String) { val full = Channels.normalizeUrl(u); lib.rememberLink(full); close(); a.playLink(full) }
     Box2("Open a link", close, "Play", enabled = url.isNotBlank(), onYes = { go(url) }) {
         Field(url, "Single video or live stream (.m3u8, .ts, .mp4)", hint = "Paste it here") { url = it }
+        if (lib.links.size > 1) Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), Arrangement.End) {
+            TextButton({ lib.clearLinks() }) { Text("Clear saved links", fontSize = 13.sp) }
+        }
         lib.links.forEach { l -> Line(l, icon = Icons.History, end = { Btn(Icons.Close, "Remove", size = 18) { lib.forgetLink(l) } }) { go(l) } }
     }
 }

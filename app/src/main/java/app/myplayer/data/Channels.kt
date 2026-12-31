@@ -53,10 +53,12 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
 
     val favorites: Set<String> get() = prefs.streamFavorites.lines().filter { it.isNotEmpty() }.toSet()
     fun toggleFavorite(url: String) { val f = favorites; prefs.streamFavorites = (if (url in f) f - url else f + url).joinToString("\n") }
+    fun clearFavorites() { prefs.streamFavorites = "" }
 
     val links: List<String> get() = prefs.streamLinks.lines().filter { it.isNotEmpty() }
     fun rememberLink(url: String) { prefs.streamLinks = (listOf(url) + (links - url)).take(20).joinToString("\n") }
     fun forgetLink(url: String) { prefs.streamLinks = (links - url).joinToString("\n") }
+    fun clearLinks() { prefs.streamLinks = "" }
 
     fun find(url: String) = all.value?.find { it.url == url }
 

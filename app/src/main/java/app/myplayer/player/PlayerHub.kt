@@ -100,6 +100,8 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     var wantsPlay by mutableStateOf(false); private set
     var buffering by mutableStateOf(false); private set
     var ended by mutableStateOf(false); private set
+    /** True once the current item has actually rendered or played, so unstarted loading spinners don't shrink into PiP. */
+    var hasPlayed by mutableStateOf(false); private set
     var position by mutableLongStateOf(0L); private set
     var duration by mutableLongStateOf(0L); private set
     var videoWidth by mutableIntStateOf(0); private set
@@ -194,6 +196,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         wantsPlay = player.playWhenReady
         buffering = player.playbackState == Player.STATE_BUFFERING
         ended = player.playbackState == Player.STATE_ENDED
+        if (playing || (videoWidth > 0 && player.playbackState == Player.STATE_READY)) hasPlayed = true
         position = player.currentPosition
         duration = if (isLive()) 0 else player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: current?.duration ?: 0
     }
@@ -270,7 +273,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         externalLines = emptyList()
         inside = null; settled = false; settle?.cancel()
         if (newItem) {
-            aired = false; drops = 0; steady = 0
+            aired = false; drops = 0; steady = 0; hasPlayed = false
             reading?.cancel()
             cancelSync()
             subtitlesOff = false
@@ -404,6 +407,12 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     }
 
     fun retry() { drops = 0; if (current != null) open(index, from = if (aired) 0 else position, onlyVlc = onVlc, forceSoftware = software) }
+
+    /** Clears an item that failed to play without disconnecting an active TV cast session. */
+    fun clearFailedItem() {
+        if (error == null) return
+        if (tv == null) stop() else error = null
+    }
 
     @JvmName("chooseSoftware") fun setSoftware(on: Boolean) {
         if (tv != null) { message = "The TV decodes the video itself."; return }
