@@ -173,9 +173,38 @@ jobs:
               "namedLogo": "virustotal",
               "logoColor": "white",
           }
-          with open("virustotal.json", "w", encoding="utf-8") as f:
-              json.dump(endpoint, f)
-          subprocess.run(["gh", "release", "upload", tag, "virustotal.json", "--clobber"], check=True)
+          import base64
+          repo = os.environ["GH_REPO"]
+          b64 = base64.b64encode((json.dumps(endpoint, indent=2) + "\n").encode("utf-8")).decode("ascii")
+          # Ensure orphan/dedicated 'badges' branch exists without polluting 'main' history
+          ref_chk = subprocess.run(["gh", "api", f"repos/{repo}/git/ref/heads/badges"], capture_output=True, text=True)
+          if ref_chk.returncode != 0:
+              blob = json.loads(subprocess.run(
+                  ["gh", "api", f"repos/{repo}/git/blobs", "-f", f"content={b64}", "-f", "encoding=base64"],
+                  capture_output=True, text=True, check=True,
+              ).stdout)["sha"]
+              tree_in = json.dumps({"tree": [{"path": "virustotal.json", "mode": "100644", "type": "blob", "sha": blob}]})
+              tree = json.loads(subprocess.run(
+                  ["gh", "api", f"repos/{repo}/git/trees", "--input", "-"],
+                  input=tree_in, capture_output=True, text=True, check=True,
+              ).stdout)["sha"]
+              commit = json.loads(subprocess.run(
+                  ["gh", "api", f"repos/{repo}/git/commits", "-f", f"message=Update VirusTotal badge for {tag}", "-f", f"tree={tree}"],
+                  capture_output=True, text=True, check=True,
+              ).stdout)["sha"]
+              subprocess.run(
+                  ["gh", "api", f"repos/{repo}/git/refs", "-f", "ref=refs/heads/badges", "-f", f"sha={commit}"],
+                  capture_output=True, text=True, check=True,
+              )
+          else:
+              cur = subprocess.run(["gh", "api", f"repos/{repo}/contents/virustotal.json?ref=badges"], capture_output=True, text=True)
+              cmd = ["gh", "api", "-X", "PUT", f"repos/{repo}/contents/virustotal.json",
+                     "-f", f"message=Update VirusTotal badge for {tag}", "-f", f"content={b64}", "-f", "branch=badges"]
+              if cur.returncode == 0:
+                  file_sha = json.loads(cur.stdout).get("sha")
+                  if file_sha:
+                      cmd += ["-f", f"sha={file_sha}"]
+              subprocess.run(cmd, capture_output=True, text=True, check=True)
 
           badge_msg = urllib.parse.quote(msg, safe="")
           badge_url = f"https://img.shields.io/badge/VirusTotal-{badge_msg}-{color}?logo=virustotal&logoColor=white"
