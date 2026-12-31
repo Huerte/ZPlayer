@@ -2,7 +2,10 @@
   <img src="docs/images/icon.png" alt="" width="56" height="56" align="absmiddle">&nbsp;ZPlayer
 </h1>
 
-<p align="center"><b>Ad-free Android video, music, and IPTV player with on-device speech Auto-sync, synced lyrics, and TV casting. No ads, no account.</b></p>
+<p align="center">
+  <b>All-Format Video, Music &amp; IPTV Player</b><br>
+  On-device speech Auto-sync for subtitles, synced lyrics, live TV channels, and Chromecast / Google TV casting. No ads, no tracking, no account.
+</p>
 
 <p align="center">
   <a href="https://github.com/Huerte/ZPlayer/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Huerte/ZPlayer?color=0dac08"></a>
