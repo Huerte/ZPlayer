@@ -9,6 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/Huerte/ZPlayer/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Huerte/ZPlayer?color=0dac08"></a>
+  <a href="https://github.com/Huerte/ZPlayer/releases/latest"><img alt="VirusTotal" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fgithub.com%2FHuerte%2FZPlayer%2Freleases%2Flatest%2Fdownload%2Fvirustotal.json"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Android%208%2B-blue">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
 </p>
