@@ -219,6 +219,9 @@ class PlayerActivity : ComponentActivity() {
     fun leave() {
         if (hub.error != null) { dismissError(); return }
         val shrink = app.prefs.keepPlaying && hub.tv == null && canShrink && hub.current?.audio == false && canPip()
+        // Asked before shrinking, which moves the player into a task of its own.
+        val library = MainActivity.alive()
+        val beneath = library != null && library.taskId == taskId
         if (!shrink || !runCatching { enterPictureInPictureMode(pipParams()) }.getOrDefault(false)) {
             if (!hub.hasPlayed && hub.tv == null && hub.current?.audio == false && !app.prefs.backgroundPlay) hub.stop()
             close()
@@ -226,9 +229,14 @@ class PlayerActivity : ComponentActivity() {
         }
         // A video opened from another app goes back there, even with the library open underneath.
         if (fromOutside) { MainActivity.alive()?.moveTaskToBack(true); return }
-        // With no library in another task, a plain start would put it inside the floating window.
-        val elsewhere = MainActivity.alive()?.let { it.taskId != taskId } == true
-        showLibrary(if (elsewhere) 0 else Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+        // A library that was underneath is already showing. Starting it again would open the floating window back up.
+        if (beneath) return
+        if (library == null) showLibrary(Intent.FLAG_ACTIVITY_MULTIPLE_TASK) else bringForward(library.taskId)
+    }
+
+    private fun bringForward(task: Int) {
+        @Suppress("DEPRECATION")
+        getSystemService(android.app.ActivityManager::class.java).appTasks.firstOrNull { it.taskInfo.id == task }?.moveToFront()
     }
 
     private fun showLibrary(extra: Int = 0) = startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or extra))
