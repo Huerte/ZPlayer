@@ -95,7 +95,7 @@ class PlayerActivity : ComponentActivity() {
                 androidx.activity.compose.BackHandler { leave() }
                 Box(Modifier.fillMaxSize()) {
                     PlayerScreen(this@PlayerActivity)
-                    if (!inPip) ToastOverlay(app.notice, bottomPadding = 88.dp)
+                    if (!inPip) ToastOverlay(app.notice, bottomPadding = 88.dp, actionLabel = app.noticeActionLabel, onAction = app::triggerNoticeAction)
                 }
             }
         }
@@ -104,7 +104,16 @@ class PlayerActivity : ComponentActivity() {
     /** The volume keys turn the TV up and down while casting. */
     override fun onKeyDown(code: Int, e: android.view.KeyEvent?): Boolean {
         val tv = hub.tv ?: return super.onKeyDown(code, e)
-        when (code) { android.view.KeyEvent.KEYCODE_VOLUME_UP -> hub.setTvLevel(tv.volumeLevel + 0.04f); android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> hub.setTvLevel(tv.volumeLevel - 0.04f); else -> return super.onKeyDown(code, e) }
+        when (code) {
+            android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
+                val base = if (hub.muted && tv.volumeLevel <= 0f) 0f else tv.volumeLevel
+                hub.setTvLevel((base + 0.05f).coerceIn(0f, 1f))
+            }
+            android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                if (!hub.muted) hub.setTvLevel((tv.volumeLevel - 0.05f).coerceIn(0f, 1f))
+            }
+            else -> return super.onKeyDown(code, e)
+        }
         volumeKeys++
         return true
     }

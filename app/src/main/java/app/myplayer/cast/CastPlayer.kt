@@ -19,7 +19,14 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
 /** Presents the TV as a Media3 [Player], so the queue, screens, notification and volume keys work as they do on the phone. */
-class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, private val subs: () -> TvSubs?, private val onLink: (Boolean) -> Unit, private val onLost: (String) -> Unit) : SimpleBasePlayer(Looper.getMainLooper()), TvEvents {
+class CastPlayer(
+    private val tv: Tv,
+    private val share: (MediaItem) -> TvItem?,
+    private val subs: () -> TvSubs?,
+    private val onLink: (Boolean) -> Unit,
+    private val onRemoteMute: (Boolean) -> Unit = {},
+    private val onLost: (String) -> Unit,
+) : SimpleBasePlayer(Looper.getMainLooper()), TvEvents {
     private val handler = Handler(Looper.getMainLooper())
     private var item: MediaItem? = null
     private var loaded: TvItem? = null
@@ -32,9 +39,10 @@ class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, 
     private var speed = 1f
     private var error: PlaybackException? = null
     private var loud by androidx.compose.runtime.mutableFloatStateOf(0.5f)
+    private var tvMuted = false
     private var levelSet = 0L
+    private var muteSet = 0L
     private var over = false
-    private var retried = 0L
     val name get() = tv.name
 
     private fun now() = SystemClock.elapsedRealtime()
@@ -46,7 +54,13 @@ class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, 
     override fun connected(resumed: Boolean) = main { val before = loaded; onLink(true); if (!resumed && before != null && before === loaded && error == null && phase != Player.STATE_IDLE && phase != Player.STATE_ENDED) tv.load(before, spot(), wantPlay, subs()) }
     override fun interrupted() = main { at = spot(); atTime = now(); running = false; if (phase == Player.STATE_READY) phase = Player.STATE_BUFFERING; onLink(false) }
     override fun lost(reason: String) = main { at = spot(); running = false; over = true; onLost(reason) }
-    override fun volume(level: Float) = main { if (now() - levelSet > 1500) loud = level }
+    override fun volume(level: Float) = main { if (now() - levelSet > 1500) loud = level.coerceIn(0f, 1f) }
+    override fun muted(on: Boolean) = main {
+        if (now() - muteSet > 1500 && now() - levelSet > 1500) {
+            tvMuted = on
+            onRemoteMute(on)
+        }
+    }
     override fun state(phase: TvPhase, positionMs: Long, durationMs: Long) = main {
         if (this.phase == Player.STATE_IDLE || loaded == null) return@main
         at = positionMs; atTime = now()
@@ -57,23 +71,37 @@ class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, 
             TvPhase.PAUSED -> { this.phase = Player.STATE_READY; wantPlay = false }
             TvPhase.LOADING -> this.phase = Player.STATE_BUFFERING
             TvPhase.ENDED -> { if (length > 0) at = length; this.phase = Player.STATE_ENDED }
-            // A channel often fails once and works again right away.
-            TvPhase.FAILED -> if (loaded?.live == true && (retried == 0L || now() - retried > 60_000) && item != null) { retried = now(); again() } else { this.phase = Player.STATE_IDLE; error = PlaybackException("The TV can't play this", null, PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) }
+            TvPhase.FAILED -> {
+                this.phase = Player.STATE_IDLE
+                error = PlaybackException("The TV can't play this", null, PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)
+            }
         }
     }
-
-    private fun again() { val t = share(item ?: return) ?: return; loaded = t; phase = Player.STATE_BUFFERING; running = false; tv.load(t, 0, wantPlay, subs()) }
 
     /** The phone found out that the channel is dead, which the TV would only notice much later. */
     fun offAir(i: TvItem) = main {
         if (loaded !== i || phase == Player.STATE_IDLE) return@main
         at = spot(); running = false; loaded = null; phase = Player.STATE_IDLE
         error = PlaybackException("Off air", null, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
-        tv.halt()
+    }
+
+    /** Parks the TV on its idle splash screen when playback stops or gives up. */
+    fun park() { if (!over) tv.halt() }
+
+    fun signalWeak(i: TvItem, weak: Boolean, report: (Boolean) -> Unit) = main {
+        if (loaded === i && !over) report(weak)
+    }
+
+    fun reportQualities(i: TvItem, f: () -> Unit) = main {
+        if (loaded === i && !over) f()
     }
 
     fun refreshSubtitles() { if (!over) tv.subtitles(subs()) }
-    fun setLevel(v: Float) { if (loud <= 0f && v > 0f) tv.mute(false); loud = v.coerceIn(0f, 1f); levelSet = now(); tv.volume(loud); invalidateState() }
+    fun setLevel(v: Float) {
+        val next = v.coerceIn(0f, 1f)
+        if ((loud <= 0f || tvMuted) && next > 0f) { tvMuted = false; muteSet = now(); tv.mute(false) }
+        loud = next; levelSet = now(); tv.volume(loud); invalidateState()
+    }
     val volumeLevel get() = loud
     /** Leaves the TV. */
     fun leave() { over = true; running = false; tv.close() }
@@ -107,7 +135,6 @@ class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, 
         val t = share(i)
         if (t == null) { phase = Player.STATE_IDLE; error = PlaybackException("The TV can't open this", null, PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED); return done() }
         loaded = t
-        retried = 0
         phase = Player.STATE_BUFFERING
         running = false
         tv.load(t, at, wantPlay, subs())
@@ -135,11 +162,11 @@ class CastPlayer(private val tv: Tv, private val share: (MediaItem) -> TvItem?, 
 
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> { at = spot(); atTime = now(); speed = playbackParameters.speed.coerceIn(0.5f, 2f); tv.rate(speed); return done() }
     override fun handleStop(): ListenableFuture<*> { if (loaded != null && !over) tv.halt(); at = spot(); running = false; loaded = null; phase = Player.STATE_IDLE; return done() }
-    override fun handleSetVolume(volume: Float): ListenableFuture<*> { tv.mute(volume <= 0f); return done() }
+    override fun handleSetVolume(volume: Float): ListenableFuture<*> { tvMuted = volume <= 0f; muteSet = now(); tv.mute(tvMuted); return done() }
     override fun handleSetDeviceVolume(deviceVolume: Int, flags: Int): ListenableFuture<*> { setLevel(deviceVolume.toFloat() / STEPS); return done() }
     override fun handleIncreaseDeviceVolume(flags: Int): ListenableFuture<*> { setLevel(loud + 1f / STEPS); return done() }
     override fun handleDecreaseDeviceVolume(flags: Int): ListenableFuture<*> { setLevel(loud - 1f / STEPS); return done() }
-    override fun handleSetDeviceMuted(muted: Boolean, flags: Int): ListenableFuture<*> { tv.mute(muted); return done() }
+    override fun handleSetDeviceMuted(muted: Boolean, flags: Int): ListenableFuture<*> { tvMuted = muted; muteSet = now(); tv.mute(muted); return done() }
     override fun handleRelease(): ListenableFuture<*> { if (!over) leave(); return done() }
     private fun done() = Futures.immediateVoidFuture()
 

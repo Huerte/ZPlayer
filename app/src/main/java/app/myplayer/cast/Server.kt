@@ -56,22 +56,36 @@ class Server(private val context: Context, private val vault: Vault) : GoogleTv.
     init { listOf(socket, subtitles).forEach { door -> pool.execute { while (!door.isClosed) { val s = try { door.accept() } catch (e: IOException) { break }; open += s; pool.execute { try { serve(s) } catch (_: Exception) { } finally { open -= s; runCatching { s.close() } } } } } } }
 
     /** [offAir] is called when a channel turns out to be dead. */
-    fun share(m: Media, live: Boolean, offAir: (TvItem) -> Unit = {}): TvItem {
+    fun share(
+        m: Media,
+        live: Boolean,
+        bufferSeconds: Double = 15.0,
+        onQualities: (TvItem, List<Quality>, Int, Boolean) -> Unit = { _, _, _, _ -> },
+        onSignal: (TvItem, Boolean) -> Unit = { _, _ -> },
+        offAir: (TvItem) -> Unit = {},
+    ): TvItem {
         val id = ++last
         val web = m.uri.scheme == "http" || m.uri.scheme == "https"
         val mime = mime(m, live)
         lateinit var item: TvItem
-        val relay = if (live && web) LiveRelay(m.uri.toString(), { url, list ->
-            val (c, from) = connect(m, url, null, 8_000, 12_000)
-            var whole = false
-            try {
-                if (c.responseCode >= 400) throw IOException("${c.responseCode}")
-                val b = body(c)
-                // A plain stream never ends, so it must not be read here.
-                if (list && !isList(b)) throw LiveRelay.NotAList()
-                LiveRelay.Answer(from, b.readBytes(), c.contentType.orEmpty()).also { whole = true }
-            } finally { if (!whole) c.disconnect() }
-        }, { offAir(item) }) else null
+        val relay = if (live && web) LiveRelay(
+            m.uri.toString(),
+            { url, list ->
+                val (c, from) = connect(m, url, null, 8_000, 14_000)
+                var whole = false
+                try {
+                    if (c.responseCode >= 400) throw IOException("${c.responseCode}")
+                    val b = body(c)
+                    // A plain stream never ends, so it must not be read here.
+                    if (list && !isList(b)) throw LiveRelay.NotAList()
+                    LiveRelay.Answer(from, b.readBytes(), c.contentType.orEmpty()).also { whole = true }
+                } finally { if (!whole) c.disconnect() }
+            },
+            { offAir(item) },
+            { weak -> onSignal(item, weak) },
+            bufferSeconds,
+            { list, active, fallback -> onQualities(item, list, active, fallback) },
+        ) else null
         shared.values.forEach { it.clear(); it.relay?.close() }
         val dash = web && "dash" in mime
         val share = Shared(m, mime, relay)
@@ -92,6 +106,10 @@ class Server(private val context: Context, private val vault: Vault) : GoogleTv.
         val ext = listOf(".m3u8", ".ts", ".m4s", ".mp4", ".aac", ".mp3", ".m4a", ".vtt", ".mpd", ".key").firstOrNull { clean.endsWith(it) }
             ?: ending
         return "/$key/$id/web/" + Base64.encodeToString(url.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING) + ext
+    }
+
+    fun setRelayQuality(pinnedIndex: Int) {
+        shared[last]?.relay?.setQuality(pinnedIndex)
     }
 
     override fun picture(host: String) = "http://${bracket(host)}:$port/$key/splash.jpg"
@@ -243,7 +261,16 @@ class Server(private val context: Context, private val vault: Vault) : GoogleTv.
             val length = if (gz) -1L else c.contentLengthLong
             val mimeType = mediaMime(c.contentType.orEmpty(), url.toString())
             reply(out, if (status == 206) 206 else 200, mimeType, length, "Accept-Ranges: bytes\r\n" + (if (!gz) c.getHeaderField("Content-Range")?.let { "Content-Range: $it\r\n" }.orEmpty() else ""))
-            if (!head) { body.copyTo(out, 65536); whole = true }
+            if (!head) {
+                val buf = ByteArray(32768)
+                while (true) {
+                    val n = body.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (share.media.live) out.flush()
+                }
+                whole = true
+            }
             return length >= 0
         } finally { if (!whole) c.disconnect() }
     }

@@ -12,6 +12,8 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -336,7 +338,7 @@ fun Empty(text: String, action: String? = null, pull: Boolean = false, onAction:
 
 /** Branded loading screen used on app launch and while connecting/loading a stream on the TV. */
 @Composable
-fun BrandLoading(status: String, note: String? = null, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+fun BrandLoading(status: String, note: String? = null, modifier: Modifier = Modifier, showSpinner: Boolean = true, onClick: (() -> Unit)? = null) {
     Box(
         modifier
             .fillMaxSize()
@@ -362,7 +364,9 @@ fun BrandLoading(status: String, note: String? = null, modifier: Modifier = Modi
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                if (showSpinner) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                }
                 Text(status, fontSize = 14.sp, color = Color(0xD9FFFFFF), textAlign = TextAlign.Center)
             }
             if (!note.isNullOrEmpty()) {
@@ -372,27 +376,58 @@ fun BrandLoading(status: String, note: String? = null, modifier: Modifier = Modi
     }
 }
 
-/** Single-slot floating pill notice that updates in place on rapid taps and never blocks touches. */
+/** Single-slot floating pill notice that updates in place on rapid taps and supports an optional inline action like Undo. */
 @Composable
-fun BoxScope.ToastOverlay(text: String?, bottomPadding: Dp = 76.dp) {
+fun BoxScope.ToastOverlay(
+    text: String?,
+    bottomPadding: Dp = 76.dp,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
     var last by remember { mutableStateOf("") }
-    if (text != null) last = text
+    var lastAction by remember { mutableStateOf<String?>(null) }
+    if (text != null) {
+        last = text
+        lastAction = actionLabel
+    }
     AnimatedVisibility(
         visible = text != null,
         modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp).padding(bottom = bottomPadding),
         enter = fadeIn(tween(140)),
         exit = fadeOut(tween(180)),
     ) {
-        Box(
+        Row(
             Modifier
-                .widthIn(max = 340.dp)
+                .widthIn(max = 360.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(Color(0xEB1E2126))
                 .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(24.dp))
                 .padding(horizontal = 18.dp, vertical = 10.dp),
-            Alignment.Center,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(last, color = Color(0xFFF3F5F8), fontSize = 13.5.sp, lineHeight = 18.sp, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(
+                last,
+                Modifier.weight(1f, fill = false),
+                color = Color(0xFFF3F5F8),
+                fontSize = 13.5.sp,
+                lineHeight = 18.sp,
+                textAlign = if (lastAction == null) TextAlign.Center else TextAlign.Start,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (lastAction != null && onAction != null) {
+                Text(
+                    lastAction!!,
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onAction)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
     }
 }
@@ -423,16 +458,79 @@ fun SkeletonList(rows: Int = 10, thumbWidth: Dp = 72.dp, thumbHeight: Dp = 46.dp
     }
 }
 
+/** Wraps a list row so swiping right-to-left removes it immediately, while keeping taps and long-press menus intact. */
+@Composable
+fun SwipeLeftToRemove(
+    itemKey: Any,
+    enabled: Boolean = true,
+    label: String = "Remove",
+    onRemove: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    if (!enabled) {
+        content()
+        return
+    }
+    val haptic = LocalHapticFeedback.current
+    val currentRemove by rememberUpdatedState(onRemove)
+    val dismissState = key(itemKey) {
+        rememberSwipeToDismissBoxState(
+            positionalThreshold = { distance -> distance * 0.36f },
+            confirmValueChange = { target ->
+                if (target == SwipeToDismissBoxValue.EndToStart) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    currentRemove()
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+    }
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = true,
+        backgroundContent = {
+            val active = dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(if (active) Color(0xFFFF4757) else Color.Transparent)
+                    .padding(horizontal = 20.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                if (active) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Icon(Icons.Trash, label, Modifier.size(20.dp), Color.White)
+                    }
+                }
+            }
+        },
+    ) {
+        Box(Modifier.background(MaterialTheme.colorScheme.background)) {
+            content()
+        }
+    }
+}
+
 /** Pulling the list down refreshes it. What is inside must scroll, even when it is empty. */
 @Composable
-fun Pull(modifier: Modifier = Modifier, refresh: suspend () -> Unit, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+fun Pull(
+    modifier: Modifier = Modifier,
+    refresh: suspend () -> Unit,
+    onBusyChange: (Boolean) -> Unit = {},
+    content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val state = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
     var busy by remember { mutableStateOf(false) }
     androidx.compose.material3.pulltorefresh.PullToRefreshBox(busy, {
         busy = true
+        onBusyChange(true)
         // Long enough to be seen, so it is clear that something happened.
-        scope.launch { try { val seen = launch { kotlinx.coroutines.delay(600) }; refresh(); seen.join() } finally { busy = false } }
+        scope.launch { try { val seen = launch { kotlinx.coroutines.delay(600) }; refresh(); seen.join() } finally { busy = false; onBusyChange(false) } }
     }, modifier, state, indicator = {
         androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(state, busy, Modifier.align(Alignment.TopCenter), MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.primary)
     }, content = content)

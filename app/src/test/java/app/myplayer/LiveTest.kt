@@ -88,4 +88,123 @@ class LiveTest {
         assertEquals(listOf("low", "high"), HlsList.qualities(m, at).map { it.url.substringAfterLast('/').substringBefore('.') }); assertFalse("AUDIO" in HlsList.qualities(m, at)[1].tag)
         val one = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=12500000,RESOLUTION=2560x1440\nonly.m3u8\n"; assertEquals(1, HlsList.qualities(one, at).size)
     }
+
+    /** Temporary low-signal drops that skip several segments must downgrade quality instead of killing the cast. */
+    @Test fun lowSignalRecoversAcrossSequenceGap() {
+        var seq = 100
+        var stallHigh = false
+        val killed = java.util.concurrent.atomic.AtomicInteger()
+        val signals = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+        val master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720,CODECS=\"avc1.4d401f,mp4a.40.2\"\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=600000,RESOLUTION=640x360,CODECS=\"avc1.4d401f,mp4a.40.2\"\nlow.m3u8\n"
+        val relay = LiveRelay(
+            at.toString(),
+            { u, list ->
+                val n = u.substringAfterLast('/')
+                when {
+                    n == "list.m3u8" -> LiveRelay.Answer(at, master.toByteArray())
+                    list && n == "high.m3u8" && stallHigh -> {
+                        seq += 3 // live broadcast moves ahead by >3 segments while high bitrate fails
+                        throw IOException("timeout")
+                    }
+                    list -> {
+                        val tag = n.substringBefore('.')
+                        val body = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:$seq\n" +
+                            (seq until seq + 3).joinToString("") { "#EXTINF:1.0,\n$tag-p$it.ts\n" }
+                        LiveRelay.Answer(URL(u), body.toByteArray())
+                    }
+                    else -> LiveRelay.Answer(URL(u), part(40_000))
+                }
+            },
+            { killed.incrementAndGet() },
+            { weak -> signals += weak },
+        )
+        val initialMaster = relay.list(at.toString(), via)!!
+        assertTrue(initialMaster, "high.m3u8" in initialMaster)
+        val mediaUrl = "http://tv.example/a/high.m3u8"
+        assertTrue("high-p" in relay.list(mediaUrl, via)!!)
+        stallHigh = true
+        until("downgrades to low across sequence jump without dying", 15_000) {
+            val pl = relay.list(mediaUrl, via)
+            pl != null && "low-p" in pl
+        }
+        assertEquals("cast stream was never killed", 0, killed.get())
+        assertTrue("discontinuity marks the recovery", "#EXT-X-DISCONTINUITY" in relay.list(mediaUrl, via)!!)
+        relay.close()
+    }
+
+    @Test fun customLiveBufferControlsStartWindow() {
+        val list = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n" +
+            (1..25).joinToString("") { "#EXTINF:2.0,\np$it.ts\n" }
+        val fast = LiveRelay(at.toString(), { u, _ -> if (u.endsWith(".m3u8")) LiveRelay.Answer(at, list.toByteArray()) else LiveRelay.Answer(URL(u), part()) }, bufferSeconds = 5.0)
+        val fastNums = numbers(fast.list(at.toString(), via)!!)
+        fast.close()
+
+        val stable = LiveRelay(at.toString(), { u, _ -> if (u.endsWith(".m3u8")) LiveRelay.Answer(at, list.toByteArray()) else LiveRelay.Answer(URL(u), part()) }, bufferSeconds = 30.0)
+        val stableNums = numbers(stable.list(at.toString(), via)!!)
+        stable.close()
+
+        assertTrue("5s buffer starts near live edge ($fastNums)", fastNums.size in 3..6)
+        assertTrue("30s buffer pre-fetches larger cushion ($stableNums)", stableNums.size >= 15 && stableNums.size >= fastNums.size + 9)
+    }
+
+    @Test fun infersHeightFromNameAndUrlWhenResolutionTagMissing() {
+        val master = "#EXTM3U\n" +
+            "#EXT-X-STREAM-INF:BANDWIDTH=3000000,NAME=\"720p\"\nstream_a.m3u8\n" +
+            "#EXT-X-STREAM-INF:BANDWIDTH=1500000\nchannel_480p.m3u8\n" +
+            "#EXT-X-STREAM-INF:BANDWIDTH=800000\nplain_low.m3u8\n"
+        val q = HlsList.qualities(master, at)
+        assertEquals(listOf(480, 720), q.map { it.height })
+    }
+
+    @Test fun dynamicQualitiesAutoDefaultAndPinnedFailSafe() {
+        var seq = 50
+        var break480 = false
+        // Channel only has 480p and 240p (no 720p or 1080p)
+        val master = "#EXTM3U\n" +
+            "#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x480,CODECS=\"avc1.4d401f,mp4a.40.2\"\nmid480.m3u8\n" +
+            "#EXT-X-STREAM-INF:BANDWIDTH=450000,RESOLUTION=426x240,CODECS=\"avc1.4d401f,mp4a.40.2\"\nlow240.m3u8\n"
+        var detectedHeights = emptyList<Int>()
+        var activeIdx = -1
+        var fellBackToAuto = false
+        val relay = LiveRelay(
+            at.toString(),
+            { u, list ->
+                val n = u.substringAfterLast('/')
+                when {
+                    n == "list.m3u8" -> LiveRelay.Answer(at, master.toByteArray())
+                    list && n == "mid480.m3u8" && break480 -> throw IOException("503")
+                    list -> {
+                        seq++
+                        val tag = n.substringBefore('.')
+                        val body = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:$seq\n" +
+                            (seq until seq + 3).joinToString("") { "#EXTINF:1.0,\n$tag-p$it.ts\n" }
+                        LiveRelay.Answer(URL(u), body.toByteArray())
+                    }
+                    else -> LiveRelay.Answer(URL(u), part(50_000))
+                }
+            },
+            onQualities = { q, idx, fallback ->
+                detectedHeights = q.map { it.height }
+                activeIdx = idx
+                if (fallback) fellBackToAuto = true
+            },
+        )
+        val m = relay.list(at.toString(), via)!!
+        assertEquals("only exposes the channel's actual 240p and 480p tiers", listOf(240, 480), detectedHeights)
+        val entryVariant = if ("mid480.m3u8" in m) "http://tv.example/a/mid480.m3u8" else "http://tv.example/a/low240.m3u8"
+        assertNotNull(relay.list(entryVariant, via))
+
+        // Pin to 240p (index 0)
+        relay.setQuality(0)
+        until("switches live to 240p", 10_000) { activeIdx == 0 && "low240-p" in relay.list(entryVariant, via)!! }
+
+        // Pin to 480p (index 1), then simulate 480p breaking: must fail-safe back to Auto (240p) instead of dying
+        relay.setQuality(1)
+        until("switches live to 480p", 10_000) { activeIdx == 1 && "mid480-p" in relay.list(entryVariant, via)!! }
+        break480 = true
+        until("pinned tier failure auto-recovers to working 240p tier", 15_000) {
+            fellBackToAuto && activeIdx == 0 && "low240-p" in relay.list(entryVariant, via)!!
+        }
+        relay.close()
+    }
 }

@@ -124,7 +124,7 @@ class MainActivity : ComponentActivity() {
                     app.work?.let { (what, part) ->
                         androidx.compose.material3.AlertDialog({}, {}, title = { Text(what) }, text = { LinearProgressIndicator({ part }, Modifier.fillMaxWidth().height(6.dp)) })
                     }
-                    ToastOverlay(app.notice, bottomPadding = 76.dp)
+                    ToastOverlay(app.notice, bottomPadding = 76.dp, actionLabel = app.noticeActionLabel, onAction = app::triggerNoticeAction)
                     AnimatedVisibility(showIntro, exit = fadeOut(tween(150))) {
                         IntroOverlay()
                     }

@@ -64,6 +64,8 @@ class Prefs(context: Context) {
     var landscapeFlip by bool("landscapeFlip", true)
     var rememberBrightness by bool("rememberBrightness", true)
     var brightness by float("brightness", -1f)
+    var brightnessScaleFixed by bool("brightnessScaleFixed", false)
+    var brightnessMaxSeen by int("brightnessMaxSeen", 255)
     var showStatus by bool("showStatus", true)
     var screenshotButton by bool("screenshotButton", true)
     var remainingTime by bool("remainingTime", false)
@@ -112,7 +114,9 @@ class Prefs(context: Context) {
     var movieYes by str("movieYes", "")                // files the user called a movie, or not, one per line
     var movieNo by str("movieNo", "")
     var streamFavorites by str("streamFavorites", "")   // addresses, one per line
-    var streamSort by int("streamSort", 0)              // see ChannelsScreen
+    var streamSort by int("streamSort", 0)              // see ChannelsScreen (ALL tab)
+    var ownStreamSort by int("ownStreamSort", 4)        // MINE tab: defaults to 4 (original M3U playlist sequence)
+    var liveBufferSec by int("liveBufferSec", 15)       // live stream buffer in seconds: 5, 15, 30, 45
     var streamLinks by str("streamLinks", "")           // addresses typed in, newest first
 
     // Casting

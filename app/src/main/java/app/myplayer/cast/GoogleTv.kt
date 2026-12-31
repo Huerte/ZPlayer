@@ -104,6 +104,7 @@ class GoogleTv(
     private var loadedUrl = ""
     private val sent = HashSet<String>() // every video address given to this TV, to tell our videos from others
     private var media = 0           // the TV's id of the running video, 0 when there is none
+    private var haltedMedia = 0     // last mediaSessionId stopped or replaced by us, so its CANCELLED notice is ignored
     private var loadRequest = -1
     private var ignoreBefore = 0    // answers older than the last command would show its opposite
     private var ignoreSince = 0L
@@ -252,7 +253,10 @@ class GoogleTv(
     }
 
     private fun receiver(s: JSONObject) {
-        s.optJSONObject("volume")?.let { if (it.has("level")) events.volume(if (it.optBoolean("muted")) 0f else it.optDouble("level").toFloat()) }
+        s.optJSONObject("volume")?.let {
+            if (it.has("level")) events.volume(it.optDouble("level").toFloat())
+            if (it.has("muted")) events.muted(it.optBoolean("muted"))
+        }
         val apps = s.optJSONArray("applications") ?: JSONArray()
         val app = (0 until apps.length()).map { apps.getJSONObject(it) }.firstOrNull { it.optString("appId") == APP }
         when {
@@ -311,7 +315,10 @@ class GoogleTv(
         if (ignoreBefore > 0) { if (answers >= ignoreBefore || now() - ignoreSince > 4000) ignoreBefore = 0 else if (state != "IDLE") return }
         if (state == "IDLE") when (s.optString("idleReason")) {
             "FINISHED" -> { media = 0; phase = TvPhase.ENDED }
-            "CANCELLED" -> return end("Casting was stopped on $name.")
+            "CANCELLED" -> {
+                if (id == haltedMedia || loadRequest >= 0) return
+                return end("Casting was stopped on $name.")
+            }
             "INTERRUPTED" -> return
             else -> { media = 0; phase = TvPhase.FAILED }
         } else take(s, state)
@@ -345,6 +352,7 @@ class GoogleTv(
         pictured = false
         held.clear()
         slot = 0; length = 0; position = atMs / 1000.0; positionAt = now(); wantPlay = play; phase = TvPhase.LOADING; ignoreBefore = 0
+        if (media != 0) haltedMedia = media
         loadedFrom = me
         val subs = active.takeIf { !i.live }
         given = subs
@@ -375,7 +383,7 @@ class GoogleTv(
     private fun sendRate() { command("SET_PLAYBACK_RATE") { put("playbackRate", speed.toDouble()) } }
     override fun volume(level: Float) = run { if (socket != null) ask("receiver-0", RECEIVER, JSONObject().put("type", "SET_VOLUME").put("volume", JSONObject().put("level", level.coerceIn(0f, 1f).toDouble()))) }
     override fun mute(on: Boolean) = run { if (socket != null) ask("receiver-0", RECEIVER, JSONObject().put("type", "SET_VOLUME").put("volume", JSONObject().put("muted", on))) }
-    override fun halt() = run { check?.cancel(false); item = null; waiting.clear(); loadRequest = -1; command("STOP"); media = 0; rest() }
+    override fun halt() = run { check?.cancel(false); item = null; waiting.clear(); loadRequest = -1; if (media != 0) haltedMedia = media; command("STOP"); media = 0; rest() }
 
     override fun subtitles(s: TvSubs?) = run {
         active = s

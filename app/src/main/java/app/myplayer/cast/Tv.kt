@@ -26,6 +26,7 @@ interface TvEvents {
     fun connected(resumed: Boolean)
     fun state(phase: TvPhase, positionMs: Long, durationMs: Long)
     fun volume(level: Float)
+    fun muted(on: Boolean) = Unit
     /** The connection dropped and is being repaired. */
     fun interrupted()
     /** Over: the TV closed the player, or it can't be reached any more. */

@@ -43,6 +43,8 @@ class App : Application() {
     var work by mutableStateOf<Pair<String, Float>?>(null)
     /** Single-slot in-app toast message; replaces immediately on rapid clicks so messages never queue up. */
     var notice by mutableStateOf<String?>(null); private set
+    var noticeActionLabel by mutableStateOf<String?>(null); private set
+    private var noticeAction: (() -> Unit)? = null
     private var noticeJob: kotlinx.coroutines.Job? = null
     private var sysToast: Toast? = null
     var vaultOpen by mutableStateOf(false)
@@ -77,19 +79,41 @@ class App : Application() {
         }
     }
 
-    fun toast(s: String) {
+    fun toast(s: String) = toast(s, null, null)
+
+    fun toast(s: String, actionLabel: String?, onAction: (() -> Unit)?) {
         scope.launch {
             if (visible > 0) {
                 sysToast?.cancel()
                 noticeJob?.cancel()
                 notice = s
-                val duration = if (s.length > 44) 2600L else 1700L
-                noticeJob = scope.launch { kotlinx.coroutines.delay(duration); notice = null }
+                noticeActionLabel = actionLabel
+                noticeAction = onAction
+                val duration = when {
+                    actionLabel != null -> 4200L
+                    s.length > 44 -> 2600L
+                    else -> 1700L
+                }
+                noticeJob = scope.launch {
+                    kotlinx.coroutines.delay(duration)
+                    notice = null
+                    noticeActionLabel = null
+                    noticeAction = null
+                }
             } else {
                 sysToast?.cancel()
                 sysToast = Toast.makeText(this@App, s, Toast.LENGTH_SHORT).also { it.show() }
             }
         }
+    }
+
+    fun triggerNoticeAction() {
+        val act = noticeAction
+        noticeJob?.cancel()
+        notice = null
+        noticeActionLabel = null
+        noticeAction = null
+        act?.invoke()
     }
 
     /** Runs a file job off the main thread and reports a problem if there was one. */

@@ -92,10 +92,84 @@ fun Pills(names: List<String>, chosen: Int, perRow: Int, onPick: (Int) -> Unit) 
     names.indices.chunked(perRow).forEach { row -> Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) { row.forEach { i -> Pill(names[i], i == chosen, Modifier.weight(1f), 4) { onPick(i) } }; repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) } } }
 }
 
-/** The queue. Rows move by dragging the handle in front. */
+/** Dynamically renders Auto + ONLY the actual quality tiers detected on the open channel. */
+@Composable
+fun StreamQualityQuickRow(hub: PlayerHub, modifier: Modifier = Modifier) {
+    val tiers = hub.videoTiers
+    val pinnedId = hub.pinnedQualityId
+    if (hub.current == null) return
+    Column(modifier) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Video quality", Modifier.weight(1f), fontSize = 14.sp)
+            Text(
+                if (tiers.size <= 1) "${hub.qualityBadge()} (Single stream)" else hub.qualityBadge(),
+                fontSize = 12.sp,
+                color = if (tiers.size > 1) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.65f),
+            )
+        }
+        if (tiers.size > 1) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Pill("Auto", pinnedId == null) { hub.selectStreamQuality(null) }
+                tiers.forEach { t ->
+                    Pill(t.shortLabel, pinnedId == t.id) { hub.selectStreamQuality(t) }
+                }
+            }
+        }
+    }
+}
+
+val LIVE_BUFFERS = listOf(
+    5 to "5s",
+    15 to "15s",
+    30 to "30s",
+    45 to "45s",
+)
+
+val LIVE_BUFFER_LABELS = listOf(
+    "5s · Low delay (fast Wi-Fi, live sports)",
+    "15s · Normal (default)",
+    "30s · More stable (slow internet)",
+    "45s · Most stable (weak signal)",
+)
+
+@Composable
+fun LiveBufferPicker(hub: PlayerHub, currentSec: Int, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Live stream buffer", Modifier.weight(1f), fontSize = 14.sp)
+            Text("${currentSec}s delay", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+        }
+        Text(
+            "Higher delay loads more video ahead so slow channels don't freeze.",
+            Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+            fontSize = 12.sp,
+            color = LocalContentColor.current.copy(alpha = 0.65f),
+        )
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
+            LIVE_BUFFERS.forEach { (sec, label) ->
+                Pill(label, currentSec == sec, Modifier.weight(1f), 4) { hub.setLiveBuffer(sec) }
+            }
+        }
+    }
+}
+
+/** The queue. Rows move by dragging the handle in front; large live channel queues include instant search and current-item jump. */
 @Composable
 fun QueueList(hub: PlayerHub, modifier: Modifier = Modifier) {
+    var filter by remember { mutableStateOf("") }
+    val largeQueue = hub.queue.size > 6
+    val liveQueue = hub.current?.live == true && hub.queue.size > 20
+    val allowReorder = filter.isBlank() && !liveQueue
+    val filteredIndices = remember(hub.queue, filter) {
+        val q = filter.trim().lowercase()
+        if (q.isEmpty()) hub.queue.indices.toList()
+        else hub.queue.indices.filter { idx -> hub.queue[idx].label.lowercase().contains(q) }
+    }
     val state = rememberLazyListState((hub.index - 1).coerceAtLeast(0))
+    val scope = rememberCoroutineScope()
     val step = with(LocalDensity.current) { 72.dp.toPx() }
     var held by remember { mutableIntStateOf(-1) }
     var off by remember { mutableFloatStateOf(0f) }
@@ -103,13 +177,11 @@ fun QueueList(hub: PlayerHub, modifier: Modifier = Modifier) {
         off += d
         val to = if (off > step / 2) held + 1 else if (off < -step / 2) held - 1 else held
         if (held >= 0 && to != held && to in hub.queue.indices) {
-            // Without this the list would scroll along with its first row.
             state.requestScrollToItem(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
             hub.moveInQueue(held, to); off -= (to - held) * step; held = to
         }
     }
     val drop = { held = -1; off = 0f }
-    // Holding a row at the top or bottom edge scrolls the list.
     LaunchedEffect(held >= 0) {
         while (held >= 0) {
             withFrameNanos { }
@@ -120,24 +192,79 @@ fun QueueList(hub: PlayerHub, modifier: Modifier = Modifier) {
             if (by != 0f) { val done = state.scrollBy(by); if (done != 0f) moved(done) }
         }
     }
-    LazyColumn(modifier, state) {
-        itemsIndexed(hub.queue, { _, m -> m.key + m.path }) { i, m ->
-            val now = i == hub.index
-            val at by rememberUpdatedState(i)
-            Row(Modifier.zIndex(if (held == i) 1f else 0f).fillMaxWidth().height(72.dp).graphicsLayer { if (held == i) translationY = off }.background(if (held == i) MaterialTheme.colorScheme.surfaceContainerHigh else if (now) Color(0x33FFFFFF) else Color.Transparent)
-                .pointerInput(m.key) { detectDragGesturesAfterLongPress({ held = at; off = 0f }, { drop() }, { drop() }) { c, d -> c.consume(); moved(d.y) } }.clickable { hub.jump(i) }, verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(48.dp, 72.dp).pointerInput(m.key) {
-                    // Claims the touch at once, so neither the list nor the sheet around it moves instead.
-                    awaitEachGesture {
-                        val down = awaitFirstDown(); down.consume()
-                        held = at; off = 0f
-                        verticalDrag(down.id) { c -> moved(c.positionChange().y); c.consume() }
-                        drop()
+    val currentVisible = remember(state.firstVisibleItemIndex, state.layoutInfo.visibleItemsInfo.size, hub.index, filter) {
+        filter.isNotBlank() || hub.index < 0 || state.layoutInfo.visibleItemsInfo.any { it.index == hub.index }
+    }
+    Column(modifier) {
+        if (largeQueue) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SearchField(
+                    filter,
+                    if (hub.current?.live == true) "Find channel in queue…" else "Find in queue…",
+                    Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(Color(0x22FFFFFF)).padding(horizontal = 6.dp),
+                ) { filter = it }
+                if (!currentVisible && hub.index in hub.queue.indices) {
+                    Pill("Current", false) { scope.launch { state.animateScrollToItem((hub.index - 1).coerceAtLeast(0)) } }
+                }
+            }
+        }
+        if (filteredIndices.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
+                Text("No match for \"$filter\"", color = LocalContentColor.current.copy(alpha = 0.6f), fontSize = 14.sp)
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f), state) {
+                items(filteredIndices, key = { idx -> "${hub.queue[idx].key}_${hub.queue[idx].path}_$idx" }) { i ->
+                    val m = hub.queue[i]
+                    val now = i == hub.index
+                    val at by rememberUpdatedState(i)
+                    val dragMod = if (allowReorder) {
+                        Modifier.pointerInput(m.key) { detectDragGesturesAfterLongPress({ held = at; off = 0f }, { drop() }, { drop() }) { c, d -> c.consume(); moved(d.y) } }
+                    } else Modifier
+                    Row(
+                        Modifier
+                            .zIndex(if (held == i) 1f else 0f)
+                            .fillMaxWidth()
+                            .height(72.dp)
+                            .graphicsLayer { if (held == i) translationY = off }
+                            .background(if (held == i) MaterialTheme.colorScheme.surfaceContainerHigh else if (now) Color(0x33FFFFFF) else Color.Transparent)
+                            .then(dragMod)
+                            .clickable { hub.jump(i) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (allowReorder) {
+                            Box(Modifier.size(48.dp, 72.dp).pointerInput(m.key) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(); down.consume()
+                                    held = at; off = 0f
+                                    verticalDrag(down.id) { c -> moved(c.positionChange().y); c.consume() }
+                                    drop()
+                                }
+                            }, Alignment.Center) { Icon(Icons.Drag, "Move ${m.title}", Modifier.size(22.dp)) }
+                        } else {
+                            Spacer(Modifier.width(14.dp))
+                        }
+                        if (m.live) ChannelLogo(app.myplayer.App.get(androidx.compose.ui.platform.LocalContext.current).channels.find(m.uri.toString())?.logo.orEmpty(), m.name, Modifier.size(72.dp, 44.dp))
+                        else Picture(m, null, Modifier.size(if (m.audio) 46.dp else 80.dp, 46.dp), play = true)
+                        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                            Text(
+                                if (m.uri.scheme == "vault") "Private video" else m.label,
+                                fontSize = 14.sp,
+                                lineHeight = 17.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (now) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.85f),
+                                fontWeight = if (now) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                            if (now) Text("Playing now", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+                        if (now) Spacer(Modifier.width(12.dp)) else Btn(Icons.Close, "Remove ${m.title}", size = 18) { hub.removeFromQueue(i) }
                     }
-                }, Alignment.Center) { Icon(Icons.Drag, "Move ${m.title}", Modifier.size(22.dp)) }
-                if (m.live) ChannelLogo(app.myplayer.App.get(androidx.compose.ui.platform.LocalContext.current).channels.find(m.uri.toString())?.logo.orEmpty(), m.name, Modifier.size(80.dp, 46.dp)) else Picture(m, null, Modifier.size(if (m.audio) 46.dp else 80.dp, 46.dp), play = true)
-                Text(if (m.uri.scheme == "vault") "Private video" else m.label, Modifier.weight(1f).padding(horizontal = 10.dp), fontSize = 14.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = LocalContentColor.current.copy(alpha = if (now) 1f else 0.6f))
-                if (now) Spacer(Modifier.width(12.dp)) else Btn(Icons.Close, "Remove ${m.title}", size = 18) { hub.removeFromQueue(i) }
+                }
             }
         }
     }
@@ -299,6 +426,11 @@ fun SettingsPage(a: MainActivity, page: String) {
                     SwitchLine("Remember ratio", null, p.rememberRatio) { p.rememberRatio = it }
                     Section("Playback")
                     Option("Decoder", listOf("Automatic", "Software, for videos that won't play right"), if (p.softwareDecoder) 1 else 0) { p.softwareDecoder = it == 1 }
+                    Option(
+                        "Live stream stability buffer",
+                        LIVE_BUFFER_LABELS,
+                        LIVE_BUFFERS.indexOfFirst { it.first == p.liveBufferSec }.coerceAtLeast(1),
+                    ) { a.app.hub.setLiveBuffer(LIVE_BUFFERS[it].first) }
                     Option("When you open a video again", listOf("Continue", "Ask every time", "Start over"), p.resumeMode) { p.resumeMode = it }
                     SwitchLine("Auto play next", null, p.autoNext) { p.autoNext = it }
                     SwitchLine("Remember speed", null, p.rememberSpeed) { p.rememberSpeed = it }

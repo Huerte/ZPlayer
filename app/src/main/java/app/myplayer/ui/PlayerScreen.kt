@@ -97,22 +97,78 @@ import kotlin.math.abs
 private class Levels(val a: PlayerActivity) {
     val audio: AudioManager = a.getSystemService(AudioManager::class.java)
     val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+    var brightRevision by mutableIntStateOf(0); private set
 
-    /** 0 to 1 is the phone's own volume, 1 to 2 is extra boost. */
-    fun volume() = a.hub.tv?.volumeLevel ?: (audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max + a.hub.boost / 100f)
+    /** 0 to 1 is the phone's own volume (or TV volume when casting), 1 to 2 is extra boost on the phone. */
+    fun volume(): Float {
+        val tv = a.hub.tv
+        if (tv != null) return if (a.hub.muted) 0f else tv.volumeLevel.coerceIn(0f, 1f)
+        return audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max + a.hub.boost / 100f
+    }
+
     fun setVolume(v: Float) {
-        if (a.hub.tv != null) { a.hub.setTvLevel(v); return }
+        if (a.hub.tv != null) { a.hub.setTvLevel(v.coerceIn(0f, 1f)); return }
         val n = Math.round(v.coerceIn(0f, 1f) * max)
         if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) != n) runCatching { audio.setStreamVolume(AudioManager.STREAM_MUSIC, n, 0) }
         val extra = ((v - 1f).coerceIn(0f, 1f) * 100).toInt()
         if (extra != a.hub.boost) a.hub.setBoost(extra)
     }
 
-    /** Volume steps, as the phone counts them. */
-    fun steps(v: Float) = "${Math.round(v * if (a.hub.tv != null) 25 else max)}"
+    /** Matches the 0-100% scale on the TV and Cast drawer while casting, or phone volume steps locally. */
+    fun steps(v: Float): String {
+        if (a.hub.tv != null) {
+            val pct = if (a.hub.muted && v <= 0f) 0 else Math.round(v.coerceIn(0f, 1f) * 100)
+            return "$pct%"
+        }
+        return "${Math.round(v * max)}"
+    }
 
-    fun brightness(): Float = a.window.attributes.screenBrightness.takeIf { it >= 0 } ?: runCatching { Settings.System.getInt(a.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f }.getOrDefault(0.5f).coerceIn(0f, 1f)
-    fun setBrightness(v: Float) { a.window.attributes = a.window.attributes.apply { screenBrightness = v.coerceIn(0.01f, 1f) } }
+    fun isSystemBrightness(): Boolean {
+        brightRevision
+        return a.window.attributes.screenBrightness < 0f
+    }
+
+    /** Reads actual normalized display brightness across 255, 1023, 2047, and 4095 OEM hardware scales. */
+    fun systemBrightness(): Float = runCatching {
+        val p = a.app.prefs
+        val raw = Settings.System.getInt(a.contentResolver, Settings.System.SCREEN_BRIGHTNESS).coerceAtLeast(0)
+        val resMax = runCatching {
+            val id = android.content.res.Resources.getSystem().getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+            if (id != 0) android.content.res.Resources.getSystem().getInteger(id) else 255
+        }.getOrDefault(255).coerceAtLeast(255)
+        val detected = when {
+            raw > 2047 || resMax > 2047 -> maxOf(resMax, 4095)
+            raw > 1023 || resMax > 1023 -> maxOf(resMax, 2047)
+            raw > 255 || resMax > 255 -> maxOf(resMax, 1023)
+            else -> resMax
+        }
+        if (detected > p.brightnessMaxSeen) p.brightnessMaxSeen = detected
+        val scale = maxOf(detected, p.brightnessMaxSeen).toFloat()
+        (raw / scale).coerceIn(0f, 1f)
+    }.getOrDefault(0.5f)
+
+    fun brightness(): Float {
+        brightRevision
+        val w = a.window.attributes.screenBrightness
+        return if (w >= 0f) ((w - 0.001f) / 0.999f).coerceIn(0f, 1f) else systemBrightness()
+    }
+
+    fun setBrightness(v: Float) {
+        val clamped = v.coerceIn(0f, 1f)
+        a.window.attributes = a.window.attributes.apply {
+            screenBrightness = (0.001f + clamped * 0.999f).coerceIn(0.001f, 1f)
+        }
+        brightRevision++
+    }
+
+    fun resetBrightness() {
+        if (a.window.attributes.screenBrightness >= 0f) {
+            a.window.attributes = a.window.attributes.apply {
+                screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+            brightRevision++
+        }
+    }
 }
 
 /** The buttons step aside while these show. */
@@ -166,9 +222,33 @@ fun PlayerScreen(a: PlayerActivity) {
     val open = { n: String -> controls = false; panels = panels + n }
     val back = { panels = panels.dropLast(1) }
 
-    LaunchedEffect(Unit) { if (p.rememberBrightness && p.brightness >= 0) levels.setBrightness(p.brightness) }
+    val onCastScreen = hub.tv != null || hub.connecting != null
+    LaunchedEffect(Unit) {
+        // Heal saved 100% brightness caused by older 255-scale math on 12-bit (4095) OEM panels.
+        if (!p.brightnessScaleFixed) {
+            p.brightnessScaleFixed = true
+            if (p.brightness >= 0.98f && levels.systemBrightness() < 0.5f) p.brightness = -1f
+        }
+    }
+    LaunchedEffect(onCastScreen) {
+        // While casting, the phone is a remote control and starts at the user's system brightness.
+        if (onCastScreen) levels.resetBrightness()
+        else if (p.rememberBrightness && p.brightness >= 0f) levels.setBrightness(p.brightness)
+        else levels.resetBrightness()
+    }
     // With the picture on the TV there is nothing to uncover here.
-    LaunchedEffect(controls, touch, hub.playing, hub.tv == null) { if (hub.tv != null) controls = true else if (controls && hub.playing) { delay(4000); controls = false } }
+    LaunchedEffect(controls, touch, hub.playing, onCastScreen, hub.error != null) {
+        if (onCastScreen || hub.error != null) controls = true
+        else if (controls && hub.playing) { delay(4000); controls = false }
+    }
+    var wasConnecting by remember { mutableStateOf(false) }
+    LaunchedEffect(hub.connecting != null, hub.tv != null) {
+        // Close the Cast picker automatically once a new TV handshake succeeds, matching ChannelsScreen.
+        if (wasConnecting && hub.connecting == null && hub.tv != null && panels.lastOrNull() == "cast") {
+            panels = panels.dropLast(1)
+        }
+        wasConnecting = hub.connecting != null
+    }
     LaunchedEffect(hub.tv == null) { if (hub.tv != null) { locked = false; if (hub.loopA >= 0) hub.clearLoop() } }
     LaunchedEffect(hub.error != null) { if (hub.error != null) { locked = false; panels = emptyList(); delayBox = false } }
     LaunchedEffect(controls, locked, panels.isEmpty()) { a.bars(controls && !locked && p.showStatus && panels.isEmpty()) }
@@ -199,21 +279,71 @@ fun PlayerScreen(a: PlayerActivity) {
         }
 
         Box(Modifier.fillMaxSize().pointerInput(locked) {
-            gestures(p, hub, levels, a, grip, boostShown, { locked }, { controls = !controls; touch++ }, { hint = it }, { look.zoom = (look.zoom * it).coerceIn(0.5f, 6f); hint = Hint("zoom", text = "${(look.zoom * 100).toInt()}%") }, scope)
+            gestures(
+                p, hub, levels, a, grip, boostShown, { locked },
+                {
+                    if (hub.tv != null || hub.connecting != null) open("cast")
+                    else { controls = !controls; touch++ }
+                },
+                { hint = it },
+                { look.zoom = (look.zoom * it).coerceIn(0.5f, 6f); hint = Hint("zoom", text = "${(look.zoom * 100).toInt()}%") },
+                scope,
+            )
         })
         CompositionLocalProvider(LocalContentColor provides Color.White) {
+            val castDrawerOpen = "cast" in panels
             if (hub.error == null) {
-                if (hub.tv != null) OnTv(hub, hub.tv!!.name) { open("cast") }
-                else if (hub.connecting != null) BrandLoading("Connecting to ${hub.connecting}…") { open("cast") }
+                if (hub.tv != null) OnTv(hub, hub.tv!!.name, hideSpinner = castDrawerOpen && !hub.tvLinked) { open("cast") }
+                else if (hub.connecting != null && !castDrawerOpen) {
+                    // Only show full-screen connecting spinner when the Cast drawer isn't already showing its own connecting spinner.
+                    BrandLoading("Connecting to ${hub.connecting}…", "Tap anywhere for TV controls", Modifier.semantics { onClick("Cast settings") { open("cast"); true } })
+                }
             }
             SubtitleLayer(hub, p, grip, a.inPip, controls && !locked && panels.isEmpty() && hub.error == null && !grip.held, preview = "substyle" in panels)
-            if (hub.buffering && hub.error == null && hub.tv == null && hub.connecting == null) CircularProgressIndicator(Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.primary)
+            if ((hub.buffering || hub.reconnecting) && hub.error == null && hub.tv == null && hub.connecting == null) {
+                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    if (hub.reconnecting) {
+                        Column(
+                            Modifier.padding(top = 14.dp).background(Color(0xCC14181F), RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("Low signal · Reconnecting (${hub.reconnectAttempt}/${hub.reconnectMax})…", fontSize = 13.5.sp)
+                            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Pill("Retry now", true) { hub.retryNow() }
+                                if (hub.queue.size > 1) Pill("Next", false) { hub.next() }
+                            }
+                        }
+                    }
+                }
+            }
             hint?.let { HintView(it) }
-            label?.let { Text(it, Modifier.align(Alignment.Center), fontSize = 26.sp, style = TextStyle(shadow = Shadow(Color.Black, Offset(2f, 2f), 6f))) }
-            hub.error?.let { ErrorPanel(a, it, Modifier.align(Alignment.Center)) }
+            label?.let {
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 32.dp)
+                        .widthIn(max = 280.dp)
+                        .background(Color(0xCC111317), RoundedCornerShape(24.dp))
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        it,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            hub.error?.let { ErrorPanel(a, it, open, Modifier.align(Alignment.Center)) }
 
-            AnimatedVisibility(controls && hub.error == null && panels.isEmpty() && hint?.kind !in SWIPES, enter = fadeIn(), exit = fadeOut()) {
-                if (locked) Box(Modifier.fillMaxSize().safeDrawingPadding()) { Btn(Icons.Lock, "Unlock controls", Modifier.align(Alignment.CenterStart).padding(start = 20.dp).background(Color(0x99000000), CircleShape)) { locked = false; touch++ } }
+            AnimatedVisibility(controls && panels.isEmpty() && hint?.kind !in SWIPES, enter = fadeIn(), exit = fadeOut()) {
+                if (hub.error != null) ErrorTopBar(a, open)
+                else if (locked) Box(Modifier.fillMaxSize().safeDrawingPadding()) { Btn(Icons.Lock, "Unlock controls", Modifier.align(Alignment.CenterStart).padding(start = 20.dp).background(Color(0x99000000), CircleShape)) { locked = false; touch++ } }
                 else Controls(a, look, p.screenshotButton && !delayBox, { touch++ }, { locked = true; touch++ }, { label = it; labelTick++ }, open)
             }
             val low = if (controls && panels.isEmpty()) 128.dp else 20.dp
@@ -248,26 +378,139 @@ private fun HintView(h: Hint) = Box(Modifier.fillMaxSize().safeDrawingPadding())
             Icon(if (h.kind == "bright") Icons.Sun else if (h.value <= 0f) Icons.Mute else Icons.Volume, null, Modifier.size(22.dp))
         }
         "sub" -> Unit
-        "seek" -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-            val shade = TextStyle(shadow = Shadow(Color.Black, Offset(2f, 2f), 6f))
-            Text(h.text, fontSize = 29.sp, style = shade); Text(h.sub, fontSize = 20.sp, style = shade)
+        "seek" -> Column(
+            Modifier
+                .align(Alignment.Center)
+                .background(Color(0xB3111317), RoundedCornerShape(16.dp))
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(h.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+            Text(h.sub, fontSize = 14.sp, color = Color(0xCCFFFFFF))
         }
-        "fast" -> Row(Modifier.align(Alignment.TopCenter).padding(top = 20.dp).background(Color(0x99000000), RoundedCornerShape(16.dp)).padding(14.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) { Text("${h.text} speed playing", fontSize = 14.sp); Icon(Icons.Next, null, Modifier.padding(start = 6.dp).size(16.dp)) }
-        "skip" -> Column(Modifier.align(BiasAlignment(h.value * 0.7f, 0f)).size(92.dp).background(Color(0x66000000), CircleShape), Arrangement.Center, Alignment.CenterHorizontally) {
-            Icon(Icons.Play, null, Modifier.size(28.dp).graphicsLayer { scaleX = h.value }); Text(h.text, fontSize = 15.sp)
+        "fast" -> Row(Modifier.align(Alignment.TopCenter).padding(top = 20.dp).background(Color(0xCC111317), RoundedCornerShape(18.dp)).padding(14.dp, 7.dp), verticalAlignment = Alignment.CenterVertically) { Text("${h.text} speed", fontSize = 13.5.sp, fontWeight = FontWeight.Medium); Icon(Icons.Next, null, Modifier.padding(start = 6.dp).size(15.dp)) }
+        "skip" -> Column(Modifier.align(BiasAlignment(h.value * 0.7f, 0f)).size(84.dp).background(Color(0x99111317), CircleShape), Arrangement.Center, Alignment.CenterHorizontally) {
+            Icon(Icons.Play, null, Modifier.size(26.dp).graphicsLayer { scaleX = h.value }); Text(h.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         }
-        else -> Text(h.text, Modifier.align(Alignment.Center).background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(14.dp, 8.dp), fontSize = 20.sp)
+        else -> Box(
+            Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 32.dp)
+                .background(Color(0xCC111317), RoundedCornerShape(20.dp))
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(h.text, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White, textAlign = TextAlign.Center)
+        }
     }
 }
 
 @Composable
-private fun ErrorPanel(a: PlayerActivity, text: String, modifier: Modifier) = Column(modifier.padding(32.dp).widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-    Text(if (a.hub.current?.live == true) "Can't play this channel" else "Can't play this video", fontSize = 20.sp)
-    Text(text, Modifier.padding(vertical = 14.dp), color = Color(0xB3FFFFFF), textAlign = TextAlign.Center)
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Pill("Close", false) { a.dismissError() }
-        Pill("Try again", true) { a.hub.retry() }
-        if (a.hub.queue.size > 1) Pill("Next", false) { a.hub.next() }
+private fun toggleMediaFavorite(a: PlayerActivity): Pair<Boolean, (() -> Unit)?> {
+    val m = a.hub.current ?: return false to null
+    val db = a.app.db
+    val version by db.version.collectAsState()
+    val local = m.path.isNotEmpty() && m.uri.scheme != "vault"
+    val webStream = m.uri.scheme == "http" || m.uri.scheme == "https"
+    if (!m.live && !local) return false to null
+    val liked = if (m.live) m.uri.toString() in a.app.channels.favorites else remember(version, m.path) { db.isFavorite(m.path) }
+    val act: () -> Unit = {
+        if (m.live) {
+            val url = m.uri.toString()
+            val wasLiked = url in a.app.channels.favorites
+            a.app.channels.toggleFavorite(url)
+            if (wasLiked) a.app.toast("Removed from favorites", "Undo") { if (url !in a.app.channels.favorites) a.app.channels.toggleFavorite(url) }
+            else a.app.toast("Added to favorites")
+        } else {
+            val wasLiked = db.isFavorite(m.path)
+            if (wasLiked) {
+                db.removeFromPlaylist(Db.FAVORITES, listOf(m.path))
+                a.app.toast("Removed from favorites", "Undo") { db.addToPlaylist(Db.FAVORITES, listOf(m.path)) }
+            } else {
+                db.addToPlaylist(Db.FAVORITES, listOf(m.path))
+                a.app.toast("Added to favorites")
+            }
+        }
+    }
+    return liked to act
+}
+
+@Composable
+private fun ErrorTopBar(a: PlayerActivity, open: (String) -> Unit) {
+    val hub = a.hub
+    val name = hub.current?.let { if (it.live) it.name else it.name.ifEmpty { it.title } }.orEmpty()
+    val (liked, onLike) = toggleMediaFavorite(a)
+    Box(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent))).safeDrawingPadding().height(48.dp).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Btn(Icons.Back, "Back") { a.leave() }
+            Text(name, Modifier.weight(1f).padding(start = 4.dp, end = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp)
+            if (onLike != null) Btn(if (liked) Icons.Heart else Icons.HeartLine, if (liked) "Remove from favorites" else "Add to favorites", tint = if (liked) MaterialTheme.colorScheme.primary else Color.White, onClick = onLike)
+            Btn(Icons.Cast, if (hub.tv != null) "Casting" else "Cast", tint = if (hub.tv != null || hub.connecting != null) MaterialTheme.colorScheme.primary else Color.White) { open("cast") }
+            if (hub.queue.size > 1) Btn(Icons.Playlist, "Playing queue") { open("queue") }
+            Btn(Icons.More, "More") { open("more") }
+        }
+    }
+}
+
+@Composable
+private fun ErrorPanel(a: PlayerActivity, text: String, open: (String) -> Unit, modifier: Modifier) {
+    val hub = a.hub
+    val live = hub.current?.live == true
+    var autoRetry by remember(hub.current?.key) { mutableStateOf(live) }
+    var countdown by remember(hub.current?.key, text, autoRetry) { mutableIntStateOf(10) }
+    LaunchedEffect(live, autoRetry, hub.current?.key, text) {
+        if (!live || !autoRetry) return@LaunchedEffect
+        while (countdown > 0) {
+            delay(1000)
+            countdown--
+        }
+        hub.retry()
+    }
+    Column(modifier.padding(horizontal = 28.dp, vertical = 56.dp).widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        hub.tv?.let { tv ->
+            Row(
+                Modifier.padding(bottom = 14.dp).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)).border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(16.dp)).clickable { open("cast") }.padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Cast, null, Modifier.size(16.dp), MaterialTheme.colorScheme.primary)
+                Text("Still connected to ${tv.name}", fontSize = 13.sp, color = Color.White)
+            }
+        }
+        Text(if (live) "Can't play this channel" else "Can't play this video", fontSize = 20.sp, textAlign = TextAlign.Center)
+        Text(text, Modifier.padding(top = 12.dp, bottom = if (live) 6.dp else 16.dp), color = Color(0xB3FFFFFF), textAlign = TextAlign.Center)
+        if (live) {
+            Row(Modifier.padding(bottom = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (autoRetry) "Retrying automatically in ${countdown}s…" else "Auto-retry paused",
+                    fontSize = 13.sp,
+                    color = if (autoRetry) MaterialTheme.colorScheme.primary else Color(0x99FFFFFF),
+                )
+                Text(
+                    if (autoRetry) "Pause" else "Auto-retry",
+                    Modifier.clip(RoundedCornerShape(10.dp)).clickable { autoRetry = !autoRetry }.padding(horizontal = 8.dp, vertical = 4.dp),
+                    fontSize = 13.sp,
+                    color = Color.White,
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (hub.index > 0) Pill("Previous", false) { hub.previous() }
+            else Pill("Close", false) { a.dismissError() }
+            Pill("Try again", true) { hub.retry() }
+            if (hub.queue.size > 1) Pill("Next", false) { hub.next() }
+        }
+        if (hub.queue.size > 1) {
+            Text(
+                if (live) "Pick another channel" else "Open playing queue",
+                Modifier.padding(top = 14.dp).clip(RoundedCornerShape(14.dp)).clickable { open("queue") }.padding(horizontal = 14.dp, vertical = 6.dp),
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 14.sp,
+            )
+        }
     }
 }
 
@@ -329,8 +572,8 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures
                 mode = when {
                     onText && abs(moved.y) >= abs(moved.x) -> "sub"
                     edge -> "none"
-                    abs(moved.x) > abs(moved.y) -> if (p.gestureSeek && hub.duration > 0) "seek" else "none"
-                    start.x < size.width / 2 -> if (p.gestureBrightness && hub.tv == null) "bright" else "none"
+                    abs(moved.x) > abs(moved.y) -> if (p.gestureSeek && hub.duration > 0 && !hub.isLive()) "seek" else "none"
+                    start.x < size.width / 2 -> if (p.gestureBrightness) "bright" else "none"
                     else -> if (p.gestureVolume) "volume" else "none"
                 }
                 base = if (mode == "bright") levels.brightness() else if (mode == "volume") levels.volume() else 0f
@@ -341,7 +584,11 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures
             if (!c.positionChanged()) continue
             when (mode) {
                 "sub" -> grip.move(c.position.y - c.previousPosition.y)
-                "bright" -> { val v = (base - moved.y / (size.height * 0.7f)).coerceIn(0.01f, 1f); levels.setBrightness(v); hint(Hint("bright", v, "${(v * 100).toInt()}")) }
+                "bright" -> {
+                    val v = (base - moved.y / (size.height * 0.7f)).coerceIn(0f, 1f)
+                    levels.setBrightness(v)
+                    hint(Hint("bright", v, "${Math.round(v * 100)}%"))
+                }
                 "volume" -> {
                     val tv = hub.tv != null
                     val v = (base - moved.y / (size.height * 0.7f)).coerceIn(0f, if (tv) 1f else 2f)
@@ -365,14 +612,20 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures
         when (mode) {
             "fast" -> { hub.setRate(hub.speed); hint(null) }
             "seek" -> { hub.seekTo(target); hint(null) }
-            "bright" -> { if (p.rememberBrightness) p.brightness = levels.brightness(); hint(null) }
+            "bright" -> {
+                if (p.rememberBrightness && hub.tv == null && hub.connecting == null) p.brightness = levels.brightness()
+                scope.launch { delay(400); hint(null) }
+            }
             "sub" -> { grip.held = false; hint(null) }
             "subsize" -> { grip.held = false; p.subSize = Math.round(p.subSize).toFloat(); scope.launch { delay(500); hint(null) } }
             "volume", "zoom" -> scope.launch { delay(500); hint(null) }
             "" -> {
+                val onCast = hub.tv != null || hub.connecting != null
+                val live = hub.isLive()
                 val now = System.currentTimeMillis()
                 val side = if (start.x < size.width / 3) -1 else if (start.x > size.width * 2 / 3) 1 else 0
-                if (!locked() && p.doubleTapSeek && now - lastTap < 300 && side == lastSide) {
+                val canDoubleTap = !locked() && p.doubleTapSeek && (!live || (!onCast && side == 0)) && (!onCast || side != 0)
+                if (canDoubleTap && now - lastTap < 300 && side == lastSide) {
                     tapJob?.cancel()
                     lastTap = now // further quick taps keep adding
                     if (side == 0) hub.toggle() else {
@@ -381,9 +634,13 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.gestures
                         hint(Hint("skip", side.toFloat(), "${abs(total)}s"))
                     }
                     tapJob = scope.launch { delay(700); hint(null); total = 0 }
+                } else if (!canDoubleTap) {
+                    tapJob?.cancel()
+                    lastTap = 0L
+                    onTap()
                 } else {
                     lastTap = now; lastSide = side; total = 0
-                    tapJob = scope.launch { delay(if (locked() || !p.doubleTapSeek) 0 else 300); onTap() }
+                    tapJob = scope.launch { delay(300); onTap() }
                 }
             }
         }
@@ -417,12 +674,16 @@ private fun Controls(a: PlayerActivity, look: Look, camera: Boolean, touched: ()
     val casting = hub.tv != null // only what also works on the TV
     val wide = LocalConfiguration.current.screenWidthDp >= 480
     val name = hub.current?.let { if (it.live) it.name else it.name.ifEmpty { it.title } }.orEmpty()
+    val (liked, onLike) = toggleMediaFavorite(a)
     var drag by remember { mutableStateOf<Float?>(null) }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(shade, Color.Transparent))).safeDrawingPadding().padding(bottom = 24.dp)) {
             Row(Modifier.height(48.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Btn(Icons.Back, "Back") { a.leave() }
                 if (wide) Text(name, Modifier.weight(1f).padding(start = 4.dp, end = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 17.sp) else Spacer(Modifier.weight(1f))
+                if (onLike != null && (live || casting)) {
+                    Btn(if (liked) Icons.Heart else Icons.HeartLine, if (liked) "Remove from favorites" else "Add to favorites", tint = if (liked) MaterialTheme.colorScheme.primary else Color.White) { onLike(); touched() }
+                }
                 Btn(Icons.Cast, if (hub.tv != null) "Casting" else "Cast", tint = if (hub.tv != null || hub.connecting != null) MaterialTheme.colorScheme.primary else Color.White) { open("cast") }
                 if (!casting) Btn(Icons.Enhance, "Visual Enhancer", tint = if (look.enhance > 0) MaterialTheme.colorScheme.primary else Color.White) { open("enhance") }
                 Btn(Icons.CC, "Subtitle") { open("subtitle") }
@@ -441,9 +702,9 @@ private fun Controls(a: PlayerActivity, look: Look, camera: Boolean, touched: ()
                 }
                 // Shows what a tap switches to.
                 val lying = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                Tool(if (lying) Icons.Upright else Icons.Lying, if (lying) "Portrait" else "Landscape", false, expanded) { a.rotate(); say(if (lying) "Videos stay in portrait" else "Videos stay in landscape"); touched() }
+                Tool(if (lying) Icons.Upright else Icons.Lying, if (lying) "Portrait" else "Landscape", false, expanded) { a.rotate(); say(if (lying) "Locked to portrait" else "Locked to landscape"); touched() }
                 Tool(Icons.Mute, "Mute", hub.muted, expanded) { hub.toggleMute(); touched() }
-                Tool(Icons.Headphones, "Background", p.backgroundPlay, expanded) { p.backgroundPlay = !p.backgroundPlay; say(if (p.backgroundPlay) "Background Play on" else "Background Play off"); touched() }
+                Tool(Icons.Headphones, "Background", p.backgroundPlay, expanded) { p.backgroundPlay = !p.backgroundPlay; say(if (p.backgroundPlay) "Background play on" else "Background play off"); touched() }
                 if (!live) Tool(null, "Speed", hub.speed != 1f, expanded, speedText(hub.speed).uppercase()) { open("speed") }
                 Box(Modifier.size(36.dp, 40.dp).clickable(onClickLabel = if (expanded) "Fewer tools" else "More tools") { expanded = !expanded; touched() }, Alignment.Center) { Icon(Icons.Right, if (expanded) "Fewer tools" else "More tools", Modifier.size(20.dp).graphicsLayer { if (expanded) rotationZ = 180f }) }
             }
@@ -452,7 +713,35 @@ private fun Controls(a: PlayerActivity, look: Look, camera: Boolean, touched: ()
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, shade))).safeDrawingPadding().padding(top = 20.dp, bottom = 6.dp)) {
             val length = hub.duration.coerceAtLeast(1).toFloat()
             val at = drag?.toLong() ?: hub.position
-            if (live) Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(8.dp).background(Color.Red, CircleShape)); Text("LIVE", Modifier.padding(start = 6.dp), fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+            if (live) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(12.dp)).clickable { open("more"); touched() }.padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(8.dp).background(if (hub.reconnecting) Color(0xFFFFB300) else Color.Red, CircleShape))
+                        Text("LIVE · ${p.liveBufferSec}s", Modifier.padding(start = 6.dp), fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        hub.qualityBadge(),
+                        Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0x26FFFFFF)).clickable { open("quality"); touched() }.padding(horizontal = 10.dp, vertical = 4.dp),
+                        fontSize = 12.sp,
+                        color = if (hub.pinnedQualityId != null) MaterialTheme.colorScheme.primary else Color.White,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        "Catch up",
+                        Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0x26FFFFFF)).clickable { hub.jumpToLive(); touched() }.padding(horizontal = 10.dp, vertical = 4.dp),
+                        fontSize = 12.sp,
+                        color = Color.White,
+                    )
+                }
+            }
             else Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(time(at), Modifier.widthIn(min = 40.dp), fontSize = 13.sp)
                 Seek(drag ?: hub.position.toFloat(), 0f..length, Modifier.weight(1f).padding(horizontal = 10.dp), listOf(hub.loopA, hub.loopB).filter { it >= 0 }.map { it.toFloat() }, { drag?.let { hub.seekTo(it.toLong()) }; drag = null }) { drag = it; touched() }
@@ -524,7 +813,15 @@ private fun PanelContent(a: PlayerActivity, name: String, look: Look, levels: Le
     val p = a.app.prefs
     when (name) {
         "more" -> MorePanel(a, look, levels, back, open, leave)
-        "cast" -> CastPanel(a, back)
+        "quality" -> QualityPanel(a, back)
+        "cast" -> CastPanel(
+            a,
+            back,
+            phoneBrightness = levels.brightness(),
+            usingSystemBrightness = levels.isSystemBrightness(),
+            onPhoneBrightness = { levels.setBrightness(it) },
+            onResetBrightness = { levels.resetBrightness() },
+        )
         "subtitle" -> SubtitlePanel(a, back, open, leave)
         "subselect" -> SelectPanel(a, back)
         "subfiles" -> FilesPanel(a, back, leave)
@@ -599,6 +896,7 @@ private fun MorePanel(a: PlayerActivity, look: Look, levels: Levels, back: () ->
     val m = hub.current ?: return
     val live = hub.isLive()
     val local = m.path.isNotEmpty() && m.uri.scheme != "vault"
+    val webStream = m.uri.scheme == "http" || m.uri.scheme == "https"
     val here = hub.tv == null // the rest does nothing for a picture on the TV
     val version by db.version.collectAsState()
     val liked = if (m.live) m.uri.toString() in a.app.channels.favorites else remember(version, m.path) { local && db.isFavorite(m.path) }
@@ -619,33 +917,111 @@ private fun MorePanel(a: PlayerActivity, look: Look, levels: Levels, back: () ->
         ))
         Rule(); Head("Play option")
         Fours(listOfNotNull(
+            if (webStream && (!hub.onVlc || hub.tv != null)) ({ Round(Icons.Signal, "Quality", hub.pinnedQualityId != null) { open("quality") } }) else null,
             if (!live && here) ({ Round(Icons.AB, "AB Repeat", hub.loopA >= 0) { hub.markLoop(); leave("") } }) else null,
             if (here) ({ Round(Icons.Equalizer, "Equalizer", p.eqOn) { open("eq") } }) else null,
             { Round(Icons.Alarm, "Timer", hub.sleepAt > 0 || hub.sleepAfterThis) { open("timer") } },
             if (here) ({ Round(Icons.Enhance, "Visual Enhancer", look.enhance > 0) { open("enhance") } }) else null,
         ))
         Rule()
+        if (live) {
+            LiveBufferPicker(hub, p.liveBufferSec, Modifier.padding(vertical = 4.dp))
+            Spacer(Modifier.height(6.dp))
+            Rule()
+        }
         Row(Modifier.padding(16.dp, 10.dp)) { Text("Repeat Mode", Modifier.weight(1f), fontSize = 15.sp); Text(repeatName(p.repeat), fontSize = 15.sp) }
         Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(44.dp).background(Color(0xFF333333), RoundedCornerShape(16.dp))) {
             REPEAT_ORDER.forEach { r -> Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(16.dp)).background(if (p.repeat == r) MaterialTheme.colorScheme.primary else Color.Transparent).clickable { p.repeat = r }, Alignment.Center) { Icon(repeatIcon(r), repeatName(r), Modifier.size(24.dp)) } }
         }
         Spacer(Modifier.height(8.dp)); Rule()
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (here) "Brightness" else "Phone brightness", Modifier.weight(1f), fontSize = 15.sp)
+            if (!levels.isSystemBrightness()) {
+                Text(
+                    "Use system",
+                    Modifier.clip(RoundedCornerShape(10.dp)).clickable {
+                        levels.resetBrightness()
+                        if (here && p.rememberBrightness) p.brightness = -1f
+                        bright = levels.brightness()
+                    }.padding(horizontal = 8.dp, vertical = 4.dp),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Sun, null, Modifier.size(22.dp), Color(0xB3FFFFFF))
+            Seek(bright, 0f..1f, Modifier.weight(1f).padding(horizontal = 10.dp), onDone = { if (here && p.rememberBrightness) p.brightness = bright }) { bright = it; levels.setBrightness(it) }
+            Text("${Math.round(bright * 100)}", Modifier.width(34.dp), textAlign = TextAlign.End)
+        }
+        Head(if (here) "Volume" else "TV volume")
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (hub.muted || loud <= 0f) Icons.Mute else Icons.Volume, null, Modifier.size(22.dp), Color(0xB3FFFFFF))
+            Seek(if (here) loud else loud.coerceIn(0f, 1f), if (here) 0f..2f else 0f..1f, Modifier.weight(1f).padding(horizontal = 10.dp)) { loud = it; levels.setVolume(it) }
+            Text(levels.steps(loud), Modifier.width(42.dp), textAlign = TextAlign.End)
+        }
         if (here) {
-        Head("Brightness")
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Sun, null, Modifier.size(22.dp), Color(0xB3FFFFFF)); Seek(bright, 0.01f..1f, Modifier.weight(1f).padding(horizontal = 10.dp), onDone = { if (p.rememberBrightness) p.brightness = bright }) { bright = it; levels.setBrightness(it) }; Text("${(bright * 100).toInt()}", Modifier.width(30.dp), textAlign = TextAlign.End) }
-        Head("Volume")
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Volume, null, Modifier.size(22.dp), Color(0xB3FFFFFF)); Seek(loud, 0f..2f, Modifier.weight(1f).padding(horizontal = 10.dp)) { loud = it; levels.setVolume(it) }; Text(levels.steps(loud), Modifier.width(30.dp), textAlign = TextAlign.End) }
-        Rule(); Head("Decoder")
-        Text("If a video stutters or shows no picture, try the other one.", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp), fontSize = 13.sp, color = Color(0x99FFFFFF))
-        Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp)) { val sw = hub.onVlc && hub.software; Pill("HW Decoder", !sw) { hub.setSoftware(false) }; Pill("SW Decoder", sw) { hub.setSoftware(true) } }
-        Head("Custom")
-        SwitchLine("Screenshot", null, p.screenshotButton) { p.screenshotButton = it }
-        Rule()
-        Line("Ratio", icon = Icons.Ratio, end = { Arrow() }) { open("ratio") }
-        Line("Color Filter", icon = Icons.Palette, end = { Arrow() }) { open("filter") }
+            Rule(); Head("Decoder")
+            Text("If a video stutters or shows no picture, try the other one.", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp), fontSize = 13.sp, color = Color(0x99FFFFFF))
+            Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp)) { val sw = hub.onVlc && hub.software; Pill("HW Decoder", !sw) { hub.setSoftware(false) }; Pill("SW Decoder", sw) { hub.setSoftware(true) } }
+            Head("Custom")
+            SwitchLine("Screenshot", null, p.screenshotButton) { p.screenshotButton = it }
+            Rule()
+            Line("Ratio", icon = Icons.Ratio, end = { Arrow() }) { open("ratio") }
+            Line("Color Filter", icon = Icons.Palette, end = { Arrow() }) { open("filter") }
         }
         if (m.uri.scheme == "content") Line("Share", icon = Icons.Share) { a.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/*").putExtra(Intent.EXTRA_STREAM, m.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)) }
         Line("Properties", icon = Icons.Info, end = { Arrow() }) { open("info") }
+    }
+}
+
+@Composable
+private fun QualityPanel(a: PlayerActivity, back: () -> Unit) {
+    val hub = a.hub
+    val tiers = hub.videoTiers
+    val pinned = hub.pinnedQualityId
+    val active = hub.activeTier
+    val activeH = hub.activeQualityHeight
+    Panel("Video quality", back) {
+        if (tiers.size > 1) {
+            val autoDesc = active?.shortLabel?.let { "Auto (Recommended · currently $it)" }
+                ?: activeH.takeIf { it > 0 }?.let { "Auto (Recommended · currently ${it}p)" }
+                ?: "Auto (Recommended)"
+            Text(
+                "Starts on Auto for every channel and adapts to your internet speed using only the resolutions this channel broadcasts.",
+                Modifier.padding(16.dp, 6.dp, 16.dp, 10.dp),
+                fontSize = 13.sp,
+                color = Color(0x99FFFFFF),
+            )
+            val options = listOf(autoDesc) + tiers.map { it.label }
+            val chosenIdx = if (pinned == null) 0 else (tiers.indexOfFirst { it.id == pinned } + 1).coerceAtLeast(0)
+            Choices(options, chosenIdx) { idx ->
+                if (idx == 0) hub.selectStreamQuality(null)
+                else hub.selectStreamQuality(tiers[idx - 1])
+            }
+        } else {
+            val singleLabel = tiers.firstOrNull()?.label
+                ?: activeH.takeIf { it > 0 }?.let { "${it}p" }
+            Choices(listOf(if (singleLabel != null) "Auto ($singleLabel)" else "Auto"), 0) {
+                hub.selectStreamQuality(null)
+            }
+            Rule()
+            Text(
+                when {
+                    hub.buffering && singleLabel == null -> "Detecting available video streams…"
+                    singleLabel != null -> "This channel only broadcasts $singleLabel, so no higher or lower resolutions exist to switch between."
+                    else -> "This channel broadcasts a single fixed stream without alternate quality tiers."
+                },
+                Modifier.padding(16.dp, 8.dp, 16.dp, 6.dp),
+                fontSize = 14.sp,
+            )
+            Text(
+                "If playback keeps stopping on slow internet, increase the Live stream buffer (30s or 45s) in More.",
+                Modifier.padding(16.dp, 0.dp, 16.dp, 12.dp),
+                fontSize = 12.5.sp,
+                color = Color(0x99FFFFFF),
+            )
+        }
     }
 }
 
@@ -795,7 +1171,7 @@ private fun OnlinePanel(a: PlayerActivity, back: () -> Unit, open: (String) -> U
     if (search.forKey != m.key) { search.forKey = m.key; search.text = OpenSubtitles.cleanName(if (m.uri.scheme == "vault") "" else m.name); search.found = null; search.problem = null; search.note = null; search.got = emptySet() }
     val scope = a.app.scope
     fun find(why: String? = null) {
-        if (search.busy || search.text.isBlank()) return
+        if (search.busy || search.getting != 0L || search.text.isBlank()) return
         search.busy = true; search.problem = null; search.note = null; search.found = null
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { api.search(search.text.trim(), languages, if (m.path.isNotEmpty() && m.uri.scheme != "vault") runCatching { OpenSubtitles.hash(File(m.path)) }.getOrNull() else null, if (m.uri.scheme == "vault") "" else m.name, if (p.subCheckLength) hub.duration else 0) } }
@@ -804,7 +1180,7 @@ private fun OnlinePanel(a: PlayerActivity, back: () -> Unit, open: (String) -> U
         }
     }
     fun get(s: FoundSub) {
-        if (search.getting != 0L) return
+        if (search.getting != 0L || search.busy) return
         search.getting = s.id
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { api.download(s) } }

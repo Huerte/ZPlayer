@@ -111,6 +111,9 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     var software by mutableStateOf(false); private set
     var audioTracks by mutableStateOf<List<Track>>(emptyList()); private set
     var textTracks by mutableStateOf<List<Track>>(emptyList()); private set
+    var videoTiers by mutableStateOf<List<VideoTier>>(emptyList()); private set
+    var pinnedQualityId by mutableStateOf<String?>(null); private set
+    var castActiveTierIndex by mutableIntStateOf(-1); private set
     var cues by mutableStateOf<List<Cue>>(emptyList()); private set
     var external by mutableStateOf<ExternalSub?>(null); private set
     var externalLines by mutableStateOf<List<SubLine>>(emptyList()); private set
@@ -140,6 +143,10 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     /** False while a dropped connection is being repaired. */
     var tvLinked by mutableStateOf(false); private set
     var tvNote by mutableStateOf<String?>(null)
+    var signalWeak by mutableStateOf(false); private set
+    var reconnecting by mutableStateOf(false); private set
+    var reconnectAttempt by mutableIntStateOf(0); private set
+    val reconnectMax get() = if (aired || hasPlayed) 6 else 1
     private var joining: CastPlayer? = null
     private var server: Server? = null
     /** How far listening to the video has come, while a subtitle is being fitted to it. */
@@ -168,15 +175,34 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     private var again: Job? = null
 
     private fun reconnect(): Boolean {
-        if (!aired || tv != null || drops >= 6) return false
-        val wait = (1000L shl drops++).coerceAtMost(15_000)
+        if (!isLive()) return false
+        val limit = reconnectMax
+        if (drops >= limit) return false
+        // Fail-safe: if a manually pinned quality dropped mid-stream, revert to Auto so recovery can use any working tier.
+        if (pinnedQualityId != null) pinnedQualityId = null
+        drops++
+        val wait = if (!aired && !hasPlayed) 600L else (1000L * (1 shl (drops - 1).coerceAtMost(4))).coerceAtMost(15_000L)
         val i = index
         val m = current
+        val play = wantsPlay
         steady = 0
-        message = "Reconnecting…"
+        error = null
+        reconnecting = true
+        reconnectAttempt = drops
         again?.cancel()
-        again = scope.launch { delay(wait); if (index == i && current == m) open(i, from = 0, onlyVlc = onVlc, forceSoftware = software, start = player.playWhenReady) }
+        again = scope.launch {
+            delay(wait)
+            if (index == i && current == m) open(i, from = 0, onlyVlc = onVlc, forceSoftware = software, start = play)
+        }
         return true
+    }
+
+    /** Cancels backoff waiting and immediately tries the live stream again. */
+    fun retryNow() {
+        again?.cancel()
+        reconnecting = false
+        reconnectAttempt = 0
+        retry()
     }
 
     private val listener = object : Player.Listener {
@@ -196,7 +222,10 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         wantsPlay = player.playWhenReady
         buffering = player.playbackState == Player.STATE_BUFFERING
         ended = player.playbackState == Player.STATE_ENDED
-        if (playing || (videoWidth > 0 && player.playbackState == Player.STATE_READY)) hasPlayed = true
+        if (playing || (videoWidth > 0 && player.playbackState == Player.STATE_READY)) {
+            hasPlayed = true
+            if (reconnecting) { reconnecting = false; reconnectAttempt = 0 }
+        }
         position = player.currentPosition
         duration = if (isLive()) 0 else player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: current?.duration ?: 0
     }
@@ -221,7 +250,13 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
             }
         } else if (uri.scheme == "file") size = File(uri.path!!).length()
         val path = if (uri.scheme == "file") uri.path!! else ""
-        play(listOf(Media(uri, path, name, size, 0, System.currentTimeMillis(), false)), 0)
+        val webStream = uri.scheme == "http" || uri.scheme == "https"
+        val cleanPath = uri.toString().substringBefore('?').substringBefore('#').lowercase()
+        val likelyLive = webStream && (
+            cleanPath.endsWith(".m3u8") || cleanPath.endsWith(".ts") || cleanPath.endsWith(".mpd") ||
+                !Regex("""\.(mp4|m4v|mkv|webm|mov|avi|wmv|flv|mp3|m4a|aac|flac|ogg|opus|wav)$""").containsMatchIn(cleanPath)
+            )
+        play(listOf(Media(uri, path, name, size, 0, System.currentTimeMillis(), false, live = likelyLive)), 0)
     }
 
     fun addToQueue(items: List<Media>, next: Boolean) {
@@ -268,12 +303,14 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         val newItem = i != index || from == null
         index = i
         error = null
+        signalWeak = false
         again?.cancel()
         cues = emptyList()
         externalLines = emptyList()
         inside = null; settled = false; settle?.cancel()
         if (newItem) {
             aired = false; drops = 0; steady = 0; hasPlayed = false
+            reconnecting = false; reconnectAttempt = 0
             reading?.cancel()
             cancelSync()
             subtitlesOff = false
@@ -282,6 +319,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
             external = null
             subtitlesFound = emptyList()
             audioTracks = emptyList(); textTracks = emptyList()
+            videoTiers = emptyList(); pinnedQualityId = null; castActiveTierIndex = -1
             videoWidth = m.width; videoHeight = m.height
             loopA = -1; loopB = -1
             setDelays(0, 0)
@@ -306,15 +344,22 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
             if (useVlc) triedVlc = true
             swap(useVlc)
         }
-        if (onTv) Unit else if (useVlc) { vlc.software = software; vlc.headers = m.headers }
+        val liveOffsetMs = prefs.liveBufferSec.coerceIn(4, 60) * 1000L
+        if (onTv) Unit else if (useVlc) {
+            vlc.software = software
+            vlc.liveCachingMs = if (m.live) (prefs.liveBufferSec * 300).coerceIn(1500, 12_000) else 1500
+            vlc.headers = m.headers
+        }
         else http.setDefaultRequestProperties(m.headers.filterKeys { it != "User-Agent" }).setUserAgent(m.headers["User-Agent"])
 
         val item = MediaItem.Builder().setMediaId(m.key).setUri(m.uri).setMediaMetadata(
             about(m)
         )
-            // Stays a little behind a broadcast, so a slow moment on the network doesn't stop the picture.
-            .setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(15_000).build()).build()
+            // Stays behind a broadcast by the user's chosen stability buffer so network dips don't stall playback.
+            .setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(liveOffsetMs).build()).build()
+        // Every channel starts in Auto mode (clearOverrides) so ABR picks from the channel's real available tiers.
         if (!useVlc && !onTv) exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverrides()
+            .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, external != null)
             .setPreferredAudioLanguages(*Languages.spellings(prefs.audioLanguage)).setPreferredTextLanguages(*Languages.spellings(prefs.subtitleLanguage)).build()
         // Position 0 of a broadcast is the oldest part still online, about to vanish. No position means "now".
@@ -382,8 +427,14 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         // Fell too far behind a broadcast: jump back to the present.
         if (e.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && !onVlc && tv == null) { player.seekToDefaultPosition(); player.prepare(); return }
         if (reconnect()) return
+        reconnecting = false; reconnectAttempt = 0; signalWeak = false
         val reason = missing(m, e)
-        tv?.let { saveProgress(); error = reason ?: if (m.live) "${it.name} can't play this channel. Try another one." else "${it.name} doesn't support this file's format. Stop casting to watch it on the phone, or try an MP4 version."; return }
+        tv?.let {
+            it.park()
+            saveProgress()
+            error = reason ?: if (m.live) "${it.name} can't reach this channel right now." else "${it.name} doesn't support this file's format. Stop casting to watch it on the phone, or try an MP4 version."
+            return
+        }
         if (reason == null && !triedVlc) { switchToVlc(software = e.errorCode in 4000..4999); return }
         if (reason == null && onVlc && !software) { val at = position; scope.launch { open(index, from = at, onlyVlc = true, forceSoftware = true) }; return }
         saveProgress()
@@ -406,12 +457,40 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         }
     }
 
-    fun retry() { drops = 0; if (current != null) open(index, from = if (aired) 0 else position, onlyVlc = onVlc, forceSoftware = software) }
+    fun retry() {
+        again?.cancel()
+        reconnecting = false
+        reconnectAttempt = 0
+        drops = 0
+        if (current != null) open(index, from = if (aired || isLive()) 0 else position, onlyVlc = onVlc, forceSoftware = software)
+    }
 
     /** Clears an item that failed to play without disconnecting an active TV cast session. */
     fun clearFailedItem() {
+        again?.cancel()
+        reconnecting = false
+        reconnectAttempt = 0
         if (error == null) return
         if (tv == null) stop() else error = null
+    }
+
+    /** Stops the current item on the TV while keeping the TV cast connection ready for the next channel or video. */
+    fun stopMedia() {
+        if (tv == null) { stop(); return }
+        saveProgress()
+        again?.cancel()
+        reading?.cancel()
+        cancelSync()
+        reconnecting = false
+        reconnectAttempt = 0
+        signalWeak = false
+        tvNote = null
+        player.stop()
+        player.clearMediaItems()
+        queue = emptyList()
+        index = -1
+        error = null
+        external = null
     }
 
     @JvmName("chooseSoftware") fun setSoftware(on: Boolean) {
@@ -432,6 +511,182 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     /** Faster, less exact seeking while a finger drags. */
     fun setRate(r: Float) = player.setPlaybackSpeed(r)
     fun chooseSpeed(s: Float) { if (tv != null && s !in 0.5f..2f) message = "TVs only play from 0.5x to 2x."; speed = if (tv != null) s.coerceIn(0.5f, 2f) else s; prefs.speed = s; player.setPlaybackSpeed(s) }
+
+    /** Active tier currently playing (either automatically chosen by ABR or manually pinned), or null when unknown. */
+    val activeTier: VideoTier?
+        get() = if (tv != null) {
+            videoTiers.find { it.castIndex == castActiveTierIndex }
+        } else {
+            pinnedQualityId?.let { id -> videoTiers.find { it.id == id } }
+                ?: videoTiers.find { it.selected }
+                ?: videoTiers.find { it.height > 0 && it.height == videoHeight }
+        }
+
+    /** Active resolution height currently playing on phone or TV cast, or 0 when unknown. */
+    val activeQualityHeight: Int
+        get() = activeTier?.height?.takeIf { it > 0 } ?: videoHeight
+
+    /** Short dynamic badge for the player bar, e.g. "Auto (480p)", "480p", or "Auto". */
+    fun qualityBadge(): String {
+        val pinned = pinnedQualityId?.let { id -> videoTiers.find { it.id == id } }
+        if (pinned != null) return pinned.shortLabel
+        // Single-quality stream: show its actual resolution once known, or Auto while probing.
+        if (videoTiers.size <= 1) {
+            val h = activeQualityHeight
+            return if (h > 0 && videoTiers.isEmpty()) "Auto · ${h}p" else if (h > 0) "${h}p" else (videoTiers.firstOrNull()?.shortLabel ?: "Auto")
+        }
+        val current = activeTier?.shortLabel ?: activeQualityHeight.takeIf { it > 0 }?.let { "${it}p" }
+        return if (current != null) "Auto ($current)" else "Auto"
+    }
+
+    /** Selects Auto (tier == null) or pins one of the channel's dynamically detected tiers, safely falling back to Auto if unavailable. */
+    fun selectStreamQuality(tier: VideoTier?) {
+        if (tier == null) {
+            pinnedQualityId = null
+            if (tv != null) {
+                server?.setRelayQuality(-1)
+            } else if (!onVlc) {
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                    .build()
+            }
+            return
+        }
+        if (tv != null) {
+            if (tier.castIndex < 0) { selectStreamQuality(null); return }
+            pinnedQualityId = tier.id
+            castActiveTierIndex = tier.castIndex
+            server?.setRelayQuality(tier.castIndex)
+            return
+        }
+        if (onVlc) return
+        val parts = tier.id.split(':')
+        val g = parts.getOrNull(0)?.toIntOrNull()
+        val t = parts.getOrNull(1)?.toIntOrNull()
+        val group = if (g != null) exo.currentTracks.groups.getOrNull(g) else null
+        if (group == null || t == null || t !in 0 until group.length || !group.isTrackSupported(t)) {
+            // Manifest changed or track isn't supported: fall back cleanly to Auto instead of failing.
+            selectStreamQuality(null)
+            message = "That quality isn't available right now · Using Auto"
+            return
+        }
+        pinnedQualityId = tier.id
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, t))
+            .build()
+    }
+
+    /** Builds plain, easy-to-read quality names (no raw Mbps/kbps or "Option N") strictly from the current stream's real tiers. */
+    private fun buildDynamicTiers(raw: List<VideoTier>): List<VideoTier> {
+        if (raw.isEmpty()) return emptyList()
+        val unique = raw.distinctBy {
+            if (it.height > 0 || it.bitrate > 0) "${it.height}_${it.fps}_${it.bitrate / 50_000}" else it.id
+        }.sortedWith(
+            compareByDescending<VideoTier> { it.height }
+                .thenByDescending { it.fps }
+                .thenByDescending { it.bitrate },
+        )
+        val total = unique.size
+        val heightCounts = unique.groupingBy { it.height }.eachCount()
+        val fpsCountsAtHeight = unique.groupingBy { "${it.height}_${it.fps}" }.eachCount()
+        val rankWord = { idx: Int ->
+            when (total) {
+                1 -> "Standard"
+                2 -> listOf("High", "Low")[idx]
+                3 -> listOf("High", "Medium", "Low")[idx]
+                4 -> listOf("Highest", "High", "Medium", "Low")[idx]
+                5 -> listOf("Highest", "High", "Medium", "Low", "Lowest")[idx]
+                6 -> listOf("Highest", "Very High", "High", "Medium", "Low", "Lowest")[idx]
+                7 -> listOf("Highest", "Very High", "High", "Medium", "Low", "Very Low", "Lowest")[idx]
+                else -> when (idx) {
+                    0 -> "Highest"
+                    total - 1 -> "Lowest"
+                    else -> {
+                        val pos = idx.toFloat() / (total - 1)
+                        val band = when {
+                            pos < 0.34f -> "High"
+                            pos < 0.67f -> "Medium"
+                            else -> "Low"
+                        }
+                        "$band (${total - idx})"
+                    }
+                }
+            }
+        }
+        return unique.mapIndexed { idx, item ->
+            val h = item.height
+            val fpsSuffix = if (item.fps >= 50) "${item.fps}" else ""
+            val shortRes = when {
+                h >= 2160 -> "4K"
+                h > 0 -> "${h}p$fpsSuffix"
+                else -> ""
+            }
+            val friendlyRes = when {
+                h >= 2160 -> "4K"
+                h >= 1080 -> "1080p HD"
+                h >= 720 -> "720p HD"
+                h >= 480 -> "480p"
+                h > 0 -> "${h}p"
+                else -> ""
+            }
+            val duplicateWithFps = h > 0 && (fpsCountsAtHeight["${h}_${item.fps}"] ?: 0) > 1
+            val duplicateHeight = h > 0 && (heightCounts[h] ?: 0) > 1
+            val short = when {
+                shortRes.isNotEmpty() && duplicateWithFps -> {
+                    val pos = unique.filter { it.height == h && it.fps == item.fps }.indexOf(item)
+                    if (pos == 0) "$shortRes+" else shortRes
+                }
+                shortRes.isNotEmpty() -> shortRes
+                else -> rankWord(idx)
+            }
+            val full = if (friendlyRes.isNotEmpty()) {
+                val hint = when {
+                    total <= 1 -> ""
+                    idx == 0 -> "Highest"
+                    idx == total - 1 -> "Lowest data"
+                    duplicateWithFps || duplicateHeight -> {
+                        val pos = unique.filter { it.height == h }.indexOf(item)
+                        if (pos == 0) "Higher" else "Lower"
+                    }
+                    else -> ""
+                }
+                if (hint.isNotEmpty()) "$friendlyRes · $hint" else friendlyRes
+            } else {
+                val word = rankWord(idx)
+                when {
+                    total <= 1 -> word
+                    idx == 0 -> "$word · Best picture"
+                    idx == total - 1 -> "$word · Saves data"
+                    else -> word
+                }
+            }
+            item.copy(label = full, shortLabel = short)
+        }
+    }
+
+    /** Updates live stream stability buffer and applies it to the active live broadcast if one is open. */
+    fun setLiveBuffer(seconds: Int) {
+        val clamped = seconds.coerceIn(4, 60)
+        if (prefs.liveBufferSec == clamped) return
+        prefs.liveBufferSec = clamped
+        if (current != null && isLive()) {
+            open(index, from = 0, onlyVlc = onVlc, forceSoftware = software, start = wantsPlay)
+        }
+    }
+
+    /** Jumps back to the live broadcast edge after pausing or falling behind. */
+    fun jumpToLive() {
+        if (!isLive() || current == null) return
+        if (tv != null || onVlc) {
+            retryNow()
+        } else {
+            exo.seekToDefaultPosition()
+            exo.play()
+        }
+    }
 
     fun answerResume(resume: Boolean) { resumePrompt = null; if (!resume) seekTo(0); player.play() }
     fun startOver() { resumedFrom = null; seekTo(0) }
@@ -471,7 +726,14 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         saveProgress()
         if (sleepAfterThis) { sleepAfterThis = false; player.pause(); return }
         // A broadcast has no end, so this is the connection closing.
-        if (reconnect()) return
+        if (isLive()) {
+            if (reconnect()) return
+            reconnecting = false
+            reconnectAttempt = 0
+            tv?.park()
+            error = "Connection to this channel was lost."
+            return
+        }
         // Posted, because the next item can't be opened inside the engine's own callback.
         when {
             prefs.repeat == Repeat.ONE -> scope.launch { seekTo(0); player.play() }
@@ -483,6 +745,9 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     fun stop() {
         saveProgress()
         again?.cancel()
+        reconnecting = false
+        reconnectAttempt = 0
+        signalWeak = false
         ticker?.cancel()
         reading?.cancel()
         cancelSync()
@@ -516,7 +781,12 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
                 if (player.isPlaying) {
                     position = player.currentPosition
                     if (duration <= 0) sync()
-                    if (isLive()) { aired = true; steady += 150; if (steady > 30_000) drops = 0 }
+                    if (isLive()) {
+                        aired = true
+                        if (reconnecting) { reconnecting = false; reconnectAttempt = 0 }
+                        steady += 150
+                        if (steady > 20_000) drops = 0
+                    }
                     if (loopB in 1..position) seekTo(loopA)
                     showLines()
                     if (SystemClock.elapsedRealtime() - lastSave > 5000) saveProgress()
@@ -559,6 +829,26 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
             } }
             audioTracks = list(C.TRACK_TYPE_AUDIO, "Audio")
             textTracks = list(C.TRACK_TYPE_TEXT, "Subtitle")
+            val m = current
+            if (m != null && (m.uri.scheme == "http" || m.uri.scheme == "https")) {
+                val rawTiers = exo.currentTracks.groups.flatMapIndexed { g, group ->
+                    if (group.type != C.TRACK_TYPE_VIDEO) emptyList()
+                    else (0 until group.length).filter { group.isTrackSupported(it) }.map { t ->
+                        val f = group.getTrackFormat(t)
+                        val fps = if (f.frameRate > 0f) Math.round(f.frameRate) else 0
+                        VideoTier("$g:$t", "", "", f.height.coerceAtLeast(0), f.bitrate.coerceAtLeast(0).toLong(), fps, selected = group.isTrackSelected(t))
+                    }
+                }
+                val built = buildDynamicTiers(rawTiers)
+                videoTiers = built
+                // If the stream refreshed its manifest and a previously pinned ID disappeared, fall back cleanly to Auto.
+                if (pinnedQualityId != null && built.none { it.id == pinnedQualityId }) {
+                    pinnedQualityId = null
+                    exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
+                }
+            } else {
+                videoTiers = emptyList()
+            }
         }
         if (tv != null) return
         // Show embedded subtitles by default unless a file was chosen.
@@ -806,7 +1096,38 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         val s = runCatching { Server(context, vault) }.getOrElse { message = "Casting couldn't start. Restart the app and try again."; return }
         val g = GoogleTv(d.name, d.host, d.port, s, Finder.route(context))
         lateinit var p: CastPlayer
-        p = CastPlayer(g, { current?.let { s.share(it, it.live) { i -> p.offAir(i) } } }, ::tvSubtitles, { linked -> if (p === joining && linked) takeOver(p, s) else if (p === tv) tvLinked = linked }) { reason ->
+        p = CastPlayer(
+            g,
+            {
+                current?.let { m ->
+                    videoTiers = emptyList(); pinnedQualityId = null; castActiveTierIndex = -1
+                    s.share(
+                        m,
+                        m.live,
+                        prefs.liveBufferSec.toDouble(),
+                        { i, list, active, autoFallback ->
+                            p.reportQualities(i) {
+                                if (p === tv) {
+                                    castActiveTierIndex = active
+                                    if (autoFallback && pinnedQualityId != null) {
+                                        pinnedQualityId = null
+                                        message = "Selected quality was unstable · Switched to Auto"
+                                    }
+                                    val raw = list.mapIndexed { idx, q ->
+                                        VideoTier("cast:$idx", "", "", q.height, q.bits, q.fps, idx)
+                                    }
+                                    videoTiers = buildDynamicTiers(raw)
+                                }
+                            }
+                        },
+                        { i, weak -> p.signalWeak(i, weak) { w -> if (p === tv) signalWeak = w } },
+                    ) { i -> p.offAir(i) }
+                }
+            },
+            ::tvSubtitles,
+            { linked -> if (p === joining && linked) takeOver(p, s) else if (p === tv) tvLinked = linked },
+            { remoteMuted -> if (p === tv && muted != remoteMuted) muted = remoteMuted },
+        ) { reason ->
             message = reason
             if (p === joining) { cancelCast() } else if (p === tv) stopCasting()
         }
@@ -864,6 +1185,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         tv = null
         tvLinked = false
         tvNote = null
+        signalWeak = false
         // Gives the goodbye a moment to reach the TV.
         val s = server
         server = null

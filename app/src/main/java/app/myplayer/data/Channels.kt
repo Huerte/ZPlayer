@@ -250,6 +250,7 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
                     l.startsWith("#EXTGRP:") -> if (group.isEmpty()) group = l.substringAfter(':').trim()
                     l.startsWith("#EXTVLCOPT:http-user-agent=") -> headers["User-Agent"] = l.substringAfter('=')
                     l.startsWith("#EXTVLCOPT:http-referrer=") -> headers["Referer"] = l.substringAfter('=')
+                    l.startsWith("#EXTVLCOPT:http-origin=") -> headers["Origin"] = l.substringAfter('=')
                     l.isEmpty() || l.startsWith("#") -> Unit
                     name != null -> {
                         // Kodi style: address|User-Agent=...&Referer=...

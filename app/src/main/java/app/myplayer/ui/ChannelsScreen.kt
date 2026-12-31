@@ -5,11 +5,16 @@ package app.myplayer.ui
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -51,6 +56,7 @@ import java.util.Locale
 
 /** What people can sort by, with the number each has in the settings. */
 private val ORDERS = listOf("Name, A to Z" to 0, "Name, Z to A" to 1, "Country" to 2, "Topic" to 3, "Shuffle" to 5)
+private val OWN_ORDERS = listOf("Playlist sequence" to 4, "Group / Topic" to 3, "Name, A to Z" to 0, "Name, Z to A" to 1, "Country" to 2, "Shuffle" to 5)
 
 /** The topics people look for first. The others follow from A to Z. */
 private val TOPICS = listOf("News", "Movies", "Sports", "Kids", "Music", "Series", "Entertainment", "General")
@@ -77,6 +83,8 @@ private fun arrange(list: List<Channel>, order: Int, seed: Int, home: String): S
         // The phone's own country comes first, unknown ones last.
         2 -> list.sortedWith(byName).groupBy { it.country }.toList().sortedWith(compareBy({ it.first != home }, { it.first.isEmpty() }, { it.first })).map { (k, v) -> k.ifEmpty { "Other countries" } to v }
         3 -> list.sortedWith(byName).groupBy { it.category }.toList().sortedWith(compareBy({ it.first == "Other" }, { it.first }))
+        // Exact top-to-bottom sequence from the user's .m3u playlist.
+        4 -> listOf("" to list)
         5 -> listOf("" to list.shuffled(kotlin.random.Random(seed)))
         else -> list.sortedWith(byName).groupBy { letter(it.name) }.toList()
     })
@@ -105,7 +113,10 @@ fun ChannelsScreen(a: MainActivity) {
     var topic by rememberSaveable { mutableStateOf("") }
     var country by rememberSaveable { mutableStateOf("") }
     var own by rememberSaveable { mutableStateOf("") } // one of the user's own lists, or all of them
+    var ownTopic by rememberSaveable { mutableStateOf("") }
+    var ownCountry by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
+    var searchAllScope by rememberSaveable { mutableStateOf(false) }
     var text by rememberSaveable { mutableStateOf("") }
     var seed by rememberSaveable { mutableIntStateOf(1) }
     var dialog by remember { mutableStateOf("") }
@@ -117,6 +128,8 @@ fun ChannelsScreen(a: MainActivity) {
     var channelMenu by remember { mutableStateOf<Channel?>(null) }
     var clearingRecent by remember { mutableStateOf(false) }
     var clearingFavorites by remember { mutableStateOf(false) }
+    var pullingRefresh by remember { mutableStateOf(false) }
+    var categorySheet by remember { mutableStateOf("") } // "", "all", "own", "playlists"
     val haptic = LocalHapticFeedback.current
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -131,27 +144,54 @@ fun ChannelsScreen(a: MainActivity) {
             }
         }
     }
-    // Searching always looks through everything, whatever was chosen before.
-    val shown by produceState<Shown?>(null, all, tab, topic, country, own, searching, text, p.streamSort, watched, seed, if (tab == 1) favorites else null) {
+    val activeOwnName = remember(lib.lists, own) {
+        lib.lists.singleOrNull()?.name ?: own.takeIf { it.isNotEmpty() } ?: "My channels"
+    }
+    val activeSort = if (tab == 3) p.ownStreamSort else p.streamSort
+    // Searching from Favorites, Recent, or Mine scopes to that tab first, with a one-tap switch to All channels.
+    val shown by produceState<Shown?>(
+        null, all, tab, topic, country, own, ownTopic, ownCountry, searching, searchAllScope, text,
+        p.streamSort, p.ownStreamSort, watched, seed, if (tab == 1 || (searching && !searchAllScope && tab == 1)) favorites else null,
+    ) {
         val words = if (searching) text.lowercase().split(' ').filter { it.isNotEmpty() } else emptyList()
+        val scopedSearch = searching && !searchAllScope && tab != 0
         value = withContext(Dispatchers.Default) {
-            val list = all?.filter { c -> when {
-                searching -> words.isEmpty() || "${c.name} ${c.country} ${c.category}".lowercase().let { s -> words.all { it in s } }
-                tab == 0 -> (topic.isEmpty() || c.category == topic) && (country.isEmpty() || c.country == country)
-                tab == 1 -> c.url in favorites
-                tab == 2 -> c.url in watched
-                else -> c.list.isNotEmpty() && (own.isEmpty() || c.list == own)
-            } }?.distinctBy { it.url }
-            if (tab == 2 && !searching) list?.let { l -> Shown(listOf("" to l.sortedByDescending { watched[it.url] })) } else list?.let { arrange(it, p.streamSort, seed, home) }
+            val list = all?.filter { c ->
+                val inTab = when (tab) {
+                    1 -> c.url in favorites
+                    2 -> c.url in watched
+                    3 -> c.list.isNotEmpty() && (own.isEmpty() || c.list == own)
+                    else -> true
+                }
+                when {
+                    searching -> (!scopedSearch || inTab) && (words.isEmpty() || "${c.name} ${c.country} ${c.category} ${c.note} ${c.list}".lowercase().let { s -> words.all { it in s } })
+                    tab == 0 -> (topic.isEmpty() || c.category == topic) && (country.isEmpty() || c.country == country)
+                    tab == 1 -> inTab
+                    tab == 2 -> inTab
+                    else -> inTab && (ownTopic.isEmpty() || c.category == ownTopic) && (ownCountry.isEmpty() || c.country == ownCountry)
+                }
+            }?.distinctBy { it.url }
+            when {
+                tab == 2 && (!searching || scopedSearch) -> list?.let { l -> Shown(listOf("" to l.sortedByDescending { watched[it.url] })) }
+                tab == 3 && (!searching || scopedSearch) -> list?.let { arrange(it, p.ownStreamSort, seed, home) }
+                else -> list?.let { arrange(it, p.streamSort, seed, home) }
+            }
         }
     }
-    LaunchedEffect(p.streamSort, topic, country, own, tab, seed) { state.scrollToItem(0) }
+    LaunchedEffect(p.streamSort, p.ownStreamSort, topic, country, own, ownTopic, ownCountry, tab, seed) { state.scrollToItem(0) }
     androidx.activity.compose.BackHandler(searching) { searching = false; text = "" }
 
-    fun play(c: Channel) {
+    fun play(c: Channel, forceReload: Boolean = false) {
+        val alreadyActive = !forceReload && hub.current?.uri?.toString() == c.url && hub.error == null && (hub.playing || hub.buffering || hub.wantsPlay)
+        if (alreadyActive) {
+            // Tapping the already-playing channel opens the full player/remote screen instead of restarting the stream.
+            a.startActivity(android.content.Intent(a, app.myplayer.PlayerActivity::class.java).setAction("return"))
+            return
+        }
         // The neighbours become the queue, so Next moves through the library in this order.
         val list = shown?.flat ?: return
         val at = list.indexOf(c)
+        if (at < 0) return
         val from = (at - 100).coerceAtLeast(0)
         val near = list.subList(from, (at + 100).coerceAtMost(list.size)).map { it.media() }
         // On the TV, the list stays open here so it works like a remote.
@@ -159,19 +199,45 @@ fun ChannelsScreen(a: MainActivity) {
     }
 
     val filtered = topic.isNotEmpty() || country.isNotEmpty()
+    val ownFiltered = ownTopic.isNotEmpty() || ownCountry.isNotEmpty()
     fun clear() { topic = ""; country = "" }
+    fun clearOwnFilters() { ownTopic = ""; ownCountry = "" }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val scopeLabel = when (tab) {
+        1 -> "Favorites"
+        2 -> "Recent"
+        3 -> activeOwnName
+        else -> "All channels"
+    }
 
     Column(Modifier.fillMaxSize()) {
-        if (searching) Row(Modifier.background(MaterialTheme.colorScheme.surfaceContainer).height(56.dp), verticalAlignment = Alignment.CenterVertically) {
-            val focus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-            Btn(Icons.Back, "Close search", Modifier.padding(start = 4.dp)) { searching = false; text = "" }
-            SearchField(text, "Find a channel or country", Modifier.weight(1f).focusRequester(focus)) { text = it }
+        if (searching) {
+            Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainer)) {
+                Row(Modifier.height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val focus = remember { FocusRequester() }
+                    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+                    Btn(Icons.Back, "Close search", Modifier.padding(start = 4.dp)) { searching = false; text = "" }
+                    SearchField(
+                        text,
+                        if (!searchAllScope && tab != 0) "Search in $scopeLabel" else "Find a channel, group, or country",
+                        Modifier.weight(1f).focusRequester(focus),
+                    ) { text = it }
+                }
+                if (tab != 0) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Pill("In $scopeLabel", !searchAllScope) { searchAllScope = false }
+                        Pill("All channels", searchAllScope) { searchAllScope = true }
+                    }
+                }
+            }
         } else {
             Bar("Network Stream", a.nav::back) {
                 Btn(Icons.Cast, "Cast", tint = if (hub.tv != null) MaterialTheme.colorScheme.primary else LocalContentColor.current) { casting = true }
-                Btn(Icons.Search, "Search channels") { searching = true }
+                Btn(Icons.Search, "Search channels") { searchAllScope = tab == 0; searching = true }
                 MoreMenu(listOf(
                     Triple("Open a link", Icons.Link) { dialog = "url" },
                     Triple("My channel lists", Icons.Playlist) { dialog = "lists" },
@@ -187,45 +253,90 @@ fun ChannelsScreen(a: MainActivity) {
                     val present = TOPICS.filter { it in counts } + counts.keys.filter { it !in TOPICS }.sortedWith(compareBy({ it == "Other" }, { it }))
                     if (topic.isNotEmpty() && topic !in counts) listOf(topic) + present else present
                 }
-                if (names.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 12.dp), Arrangement.spacedBy(8.dp)) {
-                    CountPill("Everything", inCountry.size, topic.isEmpty()) { topic = "" }
-                    names.forEach { n -> CountPill(n, counts[n] ?: 0, topic == n) { topic = if (topic == n) "" else n } }
+                if (names.isNotEmpty()) {
+                    // Pin at most 3 quick topics (plus any custom chosen topic) without noisy counts; full Bento grid is 1 tap away.
+                    val quickTopics = remember(names, topic) {
+                        val top = names.take(3)
+                        if (topic.isNotEmpty() && topic !in top) listOf(topic) + top.take(2) else top
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Pill("Everything", topic.isEmpty()) { topic = "" }
+                        quickTopics.forEach { n -> Pill(n, topic == n) { topic = if (topic == n) "" else n } }
+                        if (names.size > quickTopics.size) {
+                            FilterChipBtn("Categories", active = false, icon = Icons.GridStyle) { categorySheet = "all" }
+                        }
+                    }
                 }
-                Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { Row(Modifier.clip(RoundedCornerShape(18.dp)).clickable { dialog = "country" }.padding(8.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(18.dp)).clickable { dialog = "country" }.padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         val c = if (country.isEmpty()) LocalContentColor.current else MaterialTheme.colorScheme.primary
-                        Icon(Icons.Globe, null, Modifier.size(18.dp), c)
-                        Text(country.ifEmpty { "All countries" }, Modifier.weight(1f, false).padding(horizontal = 8.dp), color = c, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Icon(Icons.Down, null, Modifier.size(16.dp), c)
-                    } }
-                    if (filtered) TextButton({ clear() }) { Text("Clear", fontSize = 14.sp) }
-                    Btn(Icons.UpDown, "Sort", size = 22) { dialog = "order" }
-                }
-                if (all != null && shown != null && shown!!.flat.isNotEmpty()) {
-                    val count = shown!!.flat.size
-                    Text(
-                        "${fmtCount(count)} ${if (count == 1) "channel" else "channels"}",
-                        Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
-                        fontSize = 12.sp,
-                        color = quiet,
-                    )
+                        Icon(Icons.Globe, null, Modifier.size(17.dp), c)
+                        Text(country.ifEmpty { "All countries" }, Modifier.padding(horizontal = 6.dp), color = c, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Icon(Icons.Down, null, Modifier.size(15.dp), c)
+                    }
+                    if (filtered) TextButton({ clear() }) { Text("Clear", fontSize = 13.5.sp) }
+                    Spacer(Modifier.weight(1f))
+                    if (all != null && shown != null && shown!!.flat.isNotEmpty()) {
+                        Text(fmtCount(shown!!.flat.size), fontSize = 12.sp, color = quiet)
+                    }
+                    Btn(Icons.UpDown, "Sort", size = 20) { dialog = "order" }
                 }
             } else if (tab == 3 && lib.lists.isNotEmpty()) {
                 val activeList = lib.lists.singleOrNull() ?: lib.lists.find { it.name == own }
-                val ownCounts = remember(all) {
-                    all.orEmpty().filter { it.list.isNotEmpty() }.groupBy { it.list }.mapValues { (_, list) -> list.distinctBy { it.url }.size }
+                val ownItems = remember(all, own) {
+                    all.orEmpty().filter { it.list.isNotEmpty() && (own.isEmpty() || it.list == own) }.distinctBy { it.url }
                 }
-                val ownTotal = remember(all) {
-                    all.orEmpty().filter { it.list.isNotEmpty() }.distinctBy { it.url }.size
+                val inOwnCountry = remember(ownItems, ownCountry) {
+                    if (ownCountry.isEmpty()) ownItems else ownItems.filter { it.country == ownCountry }
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), Arrangement.spacedBy(8.dp)) {
-                        if (lib.lists.size > 1) CountPill("Everything", ownTotal, own.isEmpty()) { own = "" }
-                        lib.lists.forEach { l ->
-                            CountPill(l.name, ownCounts[l.name] ?: 0, own == l.name || lib.lists.size == 1, onLongClick = {
+                val groupCounts = remember(inOwnCountry) { inOwnCountry.groupingBy { it.category }.eachCount() }
+                val groupNames = remember(groupCounts, ownTopic) {
+                    val ordered = inOwnCountry.map { it.category }.distinct()
+                    val base = if (ordered.size > 1 || (ordered.size == 1 && ordered[0] != "Other")) ordered else emptyList()
+                    if (ownTopic.isNotEmpty() && ownTopic !in base) listOf(ownTopic) + base else base
+                }
+                val hasOwnCountries = remember(ownItems) { ownItems.map { it.country }.filter { it.isNotEmpty() }.distinct().size > 1 }
+
+                // Row 1: Clean playlist switcher (uses a searchable sheet when >3 lists so you never scroll endlessly).
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (lib.lists.size in 2..3) {
+                            Pill("Everything", own.isEmpty()) { own = ""; clearOwnFilters() }
+                            lib.lists.forEach { l ->
+                                Pill(l.name, own == l.name, onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    manageList = l
+                                }) { if (own != l.name) { own = l.name; clearOwnFilters() } }
+                            }
+                        } else if (lib.lists.size == 1) {
+                            val only = lib.lists[0]
+                            Pill(only.name, true, onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                manageList = l
-                            }) { own = l.name }
+                                manageList = only
+                            }) { }
+                        } else {
+                            FilterChipBtn(
+                                text = if (own.isEmpty()) "All lists (${lib.lists.size})" else own,
+                                active = own.isNotEmpty(),
+                                icon = Icons.Playlist,
+                            ) { categorySheet = "playlists" }
                         }
                         Pill("+ Add", false) { dialog = "add" }
                     }
@@ -233,14 +344,36 @@ fun ChannelsScreen(a: MainActivity) {
                         if (activeList != null) manageList = activeList else dialog = "lists"
                     }
                 }
-                if (all != null && shown != null && shown!!.flat.isNotEmpty()) {
-                    val count = shown!!.flat.size
+                // Row 2: Compact group/country picker + subtle count + sort (replaces noisy horizontal group conveyor belt).
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (groupNames.size > 1) {
+                        FilterChipBtn(
+                            text = ownTopic.ifEmpty { "Groups (${groupNames.size})" },
+                            active = ownTopic.isNotEmpty(),
+                            icon = Icons.GridStyle,
+                        ) { categorySheet = "own" }
+                    }
+                    if (hasOwnCountries || ownCountry.isNotEmpty()) {
+                        FilterChipBtn(
+                            text = ownCountry.ifEmpty { "Country" },
+                            active = ownCountry.isNotEmpty(),
+                            icon = Icons.Globe,
+                        ) { dialog = "ownCountry" }
+                    }
+                    if (ownFiltered) TextButton({ clearOwnFilters() }) { Text("Clear", fontSize = 13.sp) }
+                    Spacer(Modifier.weight(1f))
+                    val count = shown?.flat?.size ?: ownItems.size
                     Text(
-                        "${fmtCount(count)} ${if (count == 1) "channel" else "channels"}",
-                        Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
+                        if (groupNames.size <= 1 && !hasOwnCountries) "${fmtCount(count)} ${if (count == 1) "channel" else "channels"}" else fmtCount(count),
                         fontSize = 12.sp,
                         color = quiet,
+                        maxLines = 1,
                     )
+                    Btn(Icons.UpDown, "Sort $activeOwnName", size = 20) { dialog = "ownOrder" }
                 }
             } else if ((tab == 1 || tab == 2) && shown?.flat?.isNotEmpty() == true) {
                 val count = shown!!.flat.size
@@ -258,38 +391,160 @@ fun ChannelsScreen(a: MainActivity) {
             }
         }
         lib.problem?.let { Text(it, Modifier.fillMaxWidth().clickable { lib.problem = null }.padding(16.dp, 8.dp), color = Color(0xFFFF8A80), fontSize = 13.sp, textAlign = TextAlign.Center) }
-        if (lib.loading && shown != null) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        if (lib.loading && shown != null && !pullingRefresh) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        // Hide the background connecting spinner while CastSheet is open and already displaying its own connecting row.
+        val showConnectingBanner = hub.connecting != null && !casting
+        val showConnectedBanner = hub.tv != null && hub.current == null
+        if (showConnectingBanner || showConnectedBanner) {
+            Row(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)).clickable { casting = true }.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (showConnectingBanner) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                    Text("Connecting to ${hub.connecting}…", Modifier.weight(1f), fontSize = 13.5.sp)
+                    Text("Cancel", Modifier.clip(RoundedCornerShape(10.dp)).clickable { hub.cancelCast() }.padding(horizontal = 8.dp, vertical = 4.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                } else if (hub.tv != null) {
+                    Icon(Icons.Cast, null, Modifier.size(18.dp), MaterialTheme.colorScheme.primary)
+                    Column(Modifier.weight(1f)) {
+                        Text("Connected to ${hub.tv!!.name}", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                        Text("Tap any channel to play on TV", fontSize = 12.sp, color = quiet)
+                    }
+                    Text("TV controls", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
         val now = shown
-        Pull(Modifier.weight(1f).fillMaxWidth(), lib::reload) {
+        Pull(Modifier.weight(1f).fillMaxWidth(), lib::reload, onBusyChange = { pullingRefresh = it }) {
             when {
                 all == null || now == null -> SkeletonList(12, 72.dp, 46.dp)
                 now.flat.isEmpty() -> when {
-                    searching -> Empty("No channel called \"$text\".")
+                    searching -> Empty(
+                        if (!searchAllScope && tab != 0) "No channel matching \"$text\" in $scopeLabel." else "No channel called \"$text\".",
+                        if (!searchAllScope && tab != 0) "Search all channels" else null,
+                    ) { searchAllScope = true }
                     tab == 1 -> Empty("Tap the heart next to a channel to keep it here.", pull = true)
                     tab == 2 -> Empty("Channels you watch show up here.", pull = true)
+                    tab == 3 && ownFiltered -> Empty("No channels in $activeOwnName match this filter.", "Clear filter", pull = true) { clearOwnFilters() }
                     tab == 3 -> Empty("Have channels from a TV provider or an .m3u file? Add them here.", "Add my channels", pull = true) { dialog = "add" }
                     else -> Empty("No channels here.", if (filtered) "Show all channels" else null, pull = true) { clear() }
                 }
                 else -> {
+                    val canSwipeRemove = !searching && (tab == 1 || tab == 2)
+                    val swipeLabel = if (tab == 1) "Unfavorite" else "Remove"
+                    val seqLookup = remember(now.flat, tab, activeSort, searching) {
+                        if (tab == 3 && activeSort == 4 && !searching) {
+                            buildMap(now.flat.size) { now.flat.forEachIndexed { idx, ch -> put(ch.url, idx + 1) } }
+                        } else emptyMap()
+                    }
                     LazyColumn(Modifier.fillMaxSize(), state) {
                         now.groups.forEach { (head, list) ->
                             if (head.isNotEmpty()) stickyHeader(key = "head $head", contentType = 0) { Text(head, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).padding(16.dp, 6.dp), color = MaterialTheme.colorScheme.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium) }
-                            items(list, { it.url }, { 1 }) { c -> ChannelRow(c, c.url in favorites, a.app.hub.current?.uri?.toString() == c.url, { lib.toggleFavorite(c.url) }, onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                channelMenu = c
-                            }) { play(c) } }
+                            items(list, { it.url }, { 1 }) { c ->
+                                SwipeLeftToRemove(
+                                    itemKey = "${tab}_${c.url}",
+                                    enabled = canSwipeRemove,
+                                    label = swipeLabel,
+                                    onRemove = {
+                                        if (tab == 1) {
+                                            if (c.url in favorites) lib.toggleFavorite(c.url)
+                                            a.app.toast("Removed ${c.name} from favorites", "Undo") {
+                                                if (c.url !in lib.favorites) lib.toggleFavorite(c.url)
+                                            }
+                                        } else if (tab == 2) {
+                                            val prevTime = watched[c.url] ?: System.currentTimeMillis()
+                                            a.app.db.removeProgressByUri(c.url)
+                                            a.app.toast("Removed ${c.name} from recent", "Undo") {
+                                                a.app.db.saveProgress(app.myplayer.data.Progress(c.url, c.url, c.name, 0, 0, prevTime, false))
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    ChannelRow(
+                                        c,
+                                        c.url in favorites,
+                                        a.app.hub.current?.uri?.toString() == c.url,
+                                        seqNumber = seqLookup[c.url],
+                                        onLike = { lib.toggleFavorite(c.url) },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            channelMenu = c
+                                        },
+                                    ) { play(c) }
+                                }
+                            }
                         }
                     }
-                    if (p.streamSort < 2 && now.groups.size > 5) Index(now.groups.map { it.first }, Modifier.align(Alignment.CenterEnd)) { h -> scope.launch { state.scrollToItem(now.starts[h] ?: 0) } }
+                    if (!searching && activeSort < 2 && now.groups.size > 5) {
+                        Index(now.groups.map { it.first }, Modifier.align(Alignment.CenterEnd)) { h ->
+                            scope.launch { state.scrollToItem(now.starts[h] ?: 0) }
+                        }
+                    } else if (!searching && now.flat.size >= 40) {
+                        FastScrubber(now, state, Modifier.align(Alignment.CenterEnd)) { rowIdx ->
+                            scope.launch { state.scrollToItem(rowIdx) }
+                        }
+                    }
                 }
             }
         }
         MiniPlayer(a)
     }
 
+    if (categorySheet == "all") {
+        val uniqueAll = remember(all) { all?.distinctBy { it.url }.orEmpty() }
+        val inCountry = remember(uniqueAll, country) { if (country.isEmpty()) uniqueAll else uniqueAll.filter { it.country == country } }
+        val counts = remember(inCountry) { inCountry.groupingBy { it.category }.eachCount() }
+        val names = remember(counts) {
+            TOPICS.filter { it in counts } + counts.keys.filter { it !in TOPICS }.sortedWith(compareBy({ it == "Other" }, { it }))
+        }
+        CategoryBentoSheet(
+            title = "Categories",
+            allLabel = "Everything",
+            totalCount = inCountry.size,
+            items = names.map { it to (counts[it] ?: 0) },
+            chosen = topic,
+            close = { categorySheet = "" },
+        ) { picked -> topic = picked; categorySheet = "" }
+    } else if (categorySheet == "own") {
+        val ownItems = remember(all, own, ownCountry) {
+            all.orEmpty().filter { it.list.isNotEmpty() && (own.isEmpty() || it.list == own) && (ownCountry.isEmpty() || it.country == ownCountry) }.distinctBy { it.url }
+        }
+        val counts = remember(ownItems) { ownItems.groupingBy { it.category }.eachCount() }
+        val names = remember(ownItems) { ownItems.map { it.category }.distinct() }
+        CategoryBentoSheet(
+            title = "Groups in $activeOwnName",
+            allLabel = "All groups",
+            totalCount = ownItems.size,
+            items = names.map { it to (counts[it] ?: 0) },
+            chosen = ownTopic,
+            close = { categorySheet = "" },
+        ) { picked -> ownTopic = picked; categorySheet = "" }
+    } else if (categorySheet == "playlists") {
+        val ownCounts = remember(all) {
+            all.orEmpty().filter { it.list.isNotEmpty() }.groupBy { it.list }.mapValues { (_, list) -> list.distinctBy { it.url }.size }
+        }
+        val ownTotal = remember(all) {
+            all.orEmpty().filter { it.list.isNotEmpty() }.distinctBy { it.url }.size
+        }
+        CategoryBentoSheet(
+            title = "My channel lists",
+            allLabel = "All lists",
+            totalCount = ownTotal,
+            items = lib.lists.map { it.name to (ownCounts[it.name] ?: 0) },
+            chosen = own,
+            close = { categorySheet = "" },
+        ) { picked ->
+            if (own != picked) { own = picked; clearOwnFilters() }
+            categorySheet = ""
+        }
+    }
+
     when (dialog) {
-        "order" -> Box2("Sort by", { dialog = "" }, null) { Choices(ORDERS.map { it.first }, ORDERS.indexOfFirst { it.second == p.streamSort }.coerceAtLeast(0)) { p.streamSort = ORDERS[it].second; if (it == ORDERS.lastIndex) seed++; dialog = "" } }
+        "order" -> Box2("Sort by", { dialog = "" }, null) { Choices(ORDERS.map { it.first }, ORDERS.indexOfFirst { it.second == p.streamSort }.coerceAtLeast(0)) { p.streamSort = ORDERS[it].second; if (ORDERS[it].second == 5) seed++; dialog = "" } }
+        "ownOrder" -> Box2("Sort $activeOwnName", { dialog = "" }, null) { Choices(OWN_ORDERS.map { it.first }, OWN_ORDERS.indexOfFirst { it.second == p.ownStreamSort }.coerceAtLeast(0)) { p.ownStreamSort = OWN_ORDERS[it].second; if (OWN_ORDERS[it].second == 5) seed++; dialog = "" } }
         "country" -> CountryDialog(remember(all, topic) { all.orEmpty().filter { it.country.isNotEmpty() && (topic.isEmpty() || it.category == topic) }.map { it.country }.toSet() }, country, { dialog = "" }) { country = it }
+        "ownCountry" -> CountryDialog(remember(all, own, ownTopic) { all.orEmpty().filter { it.list.isNotEmpty() && (own.isEmpty() || it.list == own) && it.country.isNotEmpty() && (ownTopic.isEmpty() || it.category == ownTopic) }.map { it.country }.toSet() }, ownCountry, { dialog = "" }) { ownCountry = it }
         "url" -> LinkDialog(a) { dialog = "" }
         "add" -> AddDialog(a, { dialog = "" }) { tab = 3; own = if (lib.lists.size > 1) it else ""; dialog = "" }
         "lists" -> Box2("My channel lists", { dialog = "" }, "Add", "Close", onYes = { dialog = "add" }) {
@@ -393,11 +648,21 @@ fun ChannelsScreen(a: MainActivity) {
     channelMenu?.let { c ->
         val liked = c.url in favorites
         val inRecent = c.url in watched
+        val isCurrent = hub.current?.uri?.toString() == c.url
         val ownerList = if (c.list.isNotEmpty()) lib.lists.find { it.name == c.list } else null
         Sheet(listOf(c.name, c.list.takeIf { it.isNotEmpty() }.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · "), { channelMenu = null }) {
-            Line(if (hub.tv != null) "Play on TV" else "Play", icon = Icons.Play) {
+            Line(
+                if (isCurrent && hub.error == null) "Open player controls" else if (hub.tv != null) "Play on TV" else "Play",
+                icon = Icons.Play,
+            ) {
                 channelMenu = null
                 play(c)
+            }
+            if (isCurrent) {
+                Line("Reload stream", icon = Icons.Refresh) {
+                    channelMenu = null
+                    play(c, forceReload = true)
+                }
             }
             Line(
                 if (liked) "Remove from favorites" else "Add to favorites",
@@ -405,23 +670,26 @@ fun ChannelsScreen(a: MainActivity) {
             ) {
                 channelMenu = null
                 lib.toggleFavorite(c.url)
+                if (liked) a.app.toast("Removed ${c.name} from favorites", "Undo") { if (c.url !in lib.favorites) lib.toggleFavorite(c.url) }
+            }
+            Line("Copy stream link", icon = Icons.Link) {
+                channelMenu = null
+                a.getSystemService(android.content.ClipboardManager::class.java)
+                    ?.setPrimaryClip(android.content.ClipData.newPlainText(c.name, c.url))
+                a.app.toast("Copied stream link")
             }
             if (inRecent) Line("Remove from recent", icon = Icons.Close) {
+                val prevTime = watched[c.url] ?: System.currentTimeMillis()
                 channelMenu = null
                 a.app.db.removeProgressByUri(c.url)
-                a.app.toast("Removed from recent")
+                a.app.toast("Removed from recent", "Undo") {
+                    a.app.db.saveProgress(app.myplayer.data.Progress(c.url, c.url, c.name, 0, 0, prevTime, false))
+                }
             }
             if (ownerList != null) {
-                Line("Rename \"${ownerList.name}\"", icon = Icons.Pencil) {
+                Line("Manage list \"${ownerList.name}\"", "Rename, refresh, or remove list", Icons.Playlist) {
                     channelMenu = null
-                    renaming = ownerList
-                    renameText = ownerList.name
-                    renameBack = ""
-                    dialog = "rename"
-                }
-                Line("Delete \"${ownerList.name}\"", "Remove the entire list", Icons.Trash) {
-                    channelMenu = null
-                    deletingList = ownerList
+                    manageList = ownerList
                 }
             }
         }
@@ -431,31 +699,122 @@ fun ChannelsScreen(a: MainActivity) {
 private fun fmtCount(n: Int): String = String.format(Locale.US, "%,d", n)
 
 @Composable
-private fun CountPill(
+private fun FilterChipBtn(
     text: String,
-    count: Int,
-    on: Boolean,
-    modifier: Modifier = Modifier,
-    onLongClick: (() -> Unit)? = null,
+    active: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit,
-) = Row(
-    modifier
-        .height(tall(36))
-        .clip(RoundedCornerShape(18.dp))
-        .background(if (on) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.14f))
-        .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-        .padding(horizontal = 14.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
 ) {
-    Text(text, color = if (on) Color.White else LocalContentColor.current, fontSize = 14.sp, maxLines = 1, softWrap = false)
-    Text(
-        fmtCount(count),
-        color = if (on) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 12.sp,
-        maxLines = 1,
-        softWrap = false,
-    )
+    val primary = MaterialTheme.colorScheme.primary
+    val fg = if (active) primary else LocalContentColor.current
+    val bg = if (active) primary.copy(alpha = 0.16f) else LocalContentColor.current.copy(alpha = 0.10f)
+    Row(
+        Modifier
+            .height(tall(34))
+            .clip(RoundedCornerShape(17.dp))
+            .background(bg)
+            .then(if (active) Modifier.border(1.dp, primary.copy(alpha = 0.45f), RoundedCornerShape(17.dp)) else Modifier)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(icon, null, Modifier.size(15.dp), fg)
+        Text(text, color = fg, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (active) FontWeight.Medium else FontWeight.Normal)
+        Icon(Icons.Down, null, Modifier.size(14.dp), fg.copy(alpha = 0.8f))
+    }
+}
+
+/** Searchable 2-column Bento grid bottom sheet for browsing dozens or hundreds of categories, M3U groups, or playlists cleanly. */
+@Composable
+private fun CategoryBentoSheet(
+    title: String,
+    allLabel: String,
+    totalCount: Int,
+    items: List<Pair<String, Int>>,
+    chosen: String,
+    close: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(items, query) {
+        val q = query.trim()
+        if (q.isEmpty()) items else items.filter { it.first.contains(q, ignoreCase = true) }
+    }
+    Sheet(title, close, scroll = false, handle = true) {
+        if (items.size > 6) {
+            SearchField(
+                query,
+                "Filter ${title.lowercase()}…",
+                Modifier
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(horizontal = 8.dp),
+            ) { query = it }
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (query.isBlank()) {
+                item(span = { GridItemSpan(2) }) {
+                    BentoCategoryCard(allLabel, totalCount, chosen.isEmpty()) { onPick("") }
+                }
+            }
+            items(filtered, key = { it.first }) { (name, count) ->
+                BentoCategoryCard(name, count, chosen == name) { onPick(if (chosen == name) "" else name) }
+            }
+            if (filtered.isEmpty()) {
+                item(span = { GridItemSpan(2) }) {
+                    Text(
+                        "No match for \"$query\"",
+                        Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 14.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BentoCategoryCard(name: String, count: Int, selected: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val bg = if (selected) scheme.primary.copy(alpha = 0.18f) else scheme.onSurface.copy(alpha = 0.07f)
+    val borderMod = if (selected) Modifier.border(1.dp, scheme.primary, RoundedCornerShape(12.dp)) else Modifier
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .then(borderMod)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            name,
+            Modifier.weight(1f).padding(end = 6.dp),
+            fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) scheme.primary else scheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            fmtCount(count),
+            fontSize = 12.sp,
+            color = if (selected) scheme.primary else scheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
 }
 
 private fun listSummary(l: StreamList, count: Int): String {
@@ -468,8 +827,25 @@ private fun listSummary(l: StreamList, count: Int): String {
 }
 
 @Composable
-private fun ChannelRow(c: Channel, liked: Boolean, playing: Boolean, onLike: () -> Unit, onLongClick: () -> Unit, onClick: () -> Unit) = Row(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick).height(tall(64)).padding(start = 16.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun ChannelRow(
+    c: Channel,
+    liked: Boolean,
+    playing: Boolean,
+    onLike: () -> Unit,
+    onLongClick: () -> Unit,
+    seqNumber: Int? = null,
+    onClick: () -> Unit,
+) = Row(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick).height(tall(64)).padding(start = 16.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
     val scheme = MaterialTheme.colorScheme
+    if (seqNumber != null) {
+        Text(
+            "$seqNumber",
+            Modifier.widthIn(min = 26.dp).padding(end = 8.dp),
+            fontSize = 12.sp,
+            color = if (playing) scheme.primary else scheme.onSurfaceVariant,
+            fontWeight = FontWeight.Medium,
+        )
+    }
     ChannelLogo(c.logo, c.name, Modifier.size(72.dp, 46.dp))
     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
         val hd = (Regex("""(\d{3,4})[pi]""").find(c.note)?.groupValues?.get(1)?.toInt() ?: 0) >= 720 && !Regex("""\b(SD|HD|FHD|UHD|4K)\b""").containsMatchIn(c.name)
@@ -491,16 +867,146 @@ fun ChannelLogo(url: String, name: String, modifier: Modifier) {
     }
 }
 
-/** Letters down the side. Dragging over them jumps through the list. */
+/** Letters down the side with a floating preview badge while dragging. */
 @Composable
 private fun Index(letters: List<String>, modifier: Modifier, jump: (String) -> Unit) {
     val go by rememberUpdatedState(jump)
-    Column(modifier.fillMaxHeight().width(18.dp).pointerInput(letters) {
-        awaitPointerEventScope { while (true) {
-            val c = awaitPointerEvent().changes.first()
-            if (c.pressed) { c.consume(); letters.getOrNull((c.position.y / size.height * letters.size).toInt())?.let { go(it) } }
-        } }
-    }, Arrangement.SpaceEvenly, Alignment.CenterHorizontally) { letters.forEach { Text(it, fontSize = 10.sp, lineHeight = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+    var activeLetter by remember { mutableStateOf<String?>(null) }
+    Box(modifier.fillMaxHeight()) {
+        activeLetter?.let { ch ->
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 28.dp)
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primary)
+                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(ch, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Column(
+            Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(18.dp).pointerInput(letters) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val c = awaitPointerEvent().changes.first()
+                        if (c.pressed) {
+                            c.consume()
+                            val idx = (c.position.y / size.height.coerceAtLeast(1) * letters.size).toInt().coerceIn(0, letters.lastIndex)
+                            val picked = letters[idx]
+                            if (activeLetter != picked) {
+                                activeLetter = picked
+                                go(picked)
+                            }
+                        } else if (activeLetter != null) {
+                            activeLetter = null
+                        }
+                    }
+                }
+            },
+            Arrangement.SpaceEvenly,
+            Alignment.CenterHorizontally,
+        ) {
+            letters.forEach { l ->
+                Text(
+                    l,
+                    fontSize = 10.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = if (activeLetter == l) FontWeight.Bold else FontWeight.Normal,
+                    color = if (activeLetter == l) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/** Right-edge fast-scroll thumb for non-alphabetical lists (Playlist sequence, Groups, Countries) with thousands of channels. */
+@Composable
+private fun FastScrubber(shown: Shown, listState: androidx.compose.foundation.lazy.LazyListState, modifier: Modifier, jumpToRow: (Int) -> Unit) {
+    val go by rememberUpdatedState(jumpToRow)
+    var draggingFrac by remember { mutableStateOf<Float?>(null) }
+    var previewLabel by remember { mutableStateOf<String?>(null) }
+
+    val rowMeta = remember(shown) {
+        // Maps each LazyColumn item index to a concise preview label (Group header or "#N · Channel").
+        val labels = ArrayList<String>(shown.flat.size + shown.groups.size)
+        var chNum = 0
+        for ((head, list) in shown.groups) {
+            if (head.isNotEmpty()) labels += head
+            for (ch in list) {
+                chNum++
+                labels += if (head.isNotEmpty()) "$head · ${ch.name}" else "#$chNum · ${ch.name}"
+            }
+        }
+        labels
+    }
+    val totalRows = rowMeta.size.coerceAtLeast(1)
+    val scrollFrac by remember(totalRows) {
+        derivedStateOf {
+            (listState.firstVisibleItemIndex.toFloat() / (totalRows - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+        }
+    }
+    val shownFrac = draggingFrac ?: scrollFrac
+
+    BoxWithConstraints(modifier.fillMaxHeight().padding(vertical = 8.dp)) {
+        val trackHeight = maxHeight
+        val thumbHeight = 36.dp
+        val travel = (trackHeight - thumbHeight).coerceAtLeast(0.dp)
+
+        previewLabel?.let { label ->
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = (travel * shownFrac).coerceIn(0.dp, travel), end = 26.dp)
+                    .widthIn(max = 220.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xEB1E2126))
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(18.dp)
+                .pointerInput(totalRows) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val c = awaitPointerEvent().changes.first()
+                            if (c.pressed) {
+                                c.consume()
+                                val frac = (c.position.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                val targetIdx = (frac * (totalRows - 1)).toInt().coerceIn(0, totalRows - 1)
+                                draggingFrac = frac
+                                previewLabel = rowMeta[targetIdx]
+                                go(targetIdx)
+                            } else if (draggingFrac != null) {
+                                draggingFrac = null
+                                previewLabel = null
+                            }
+                        }
+                    }
+                },
+        ) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = travel * shownFrac, end = 3.dp)
+                    .size(if (draggingFrac != null) 6.dp else 4.dp, thumbHeight)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(
+                        if (draggingFrac != null) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    ),
+            )
+        }
+    }
 }
 
 /** All countries with a search box, since the list is long. The phone's own country comes first. */
@@ -518,7 +1024,35 @@ private fun CountryDialog(all: Set<String>, chosen: String, close: () -> Unit, p
 }
 
 @Composable
-private fun Field(value: String, label: String, secret: Boolean = false, type: KeyboardType = KeyboardType.Uri, hint: String = "", onChange: (String) -> Unit) = Entry(value, hint, Modifier.padding(horizontal = 22.dp, vertical = 6.dp), label, secret, type, onChange = onChange)
+private fun Field(value: String, label: String, secret: Boolean = false, type: KeyboardType = KeyboardType.Uri, hint: String = "", allowPaste: Boolean = !secret && type == KeyboardType.Uri, onChange: (String) -> Unit) {
+    val context = LocalContext.current
+    Entry(
+        value,
+        hint,
+        Modifier.padding(horizontal = 22.dp, vertical = 6.dp),
+        label,
+        secret,
+        type,
+        end = {
+            if (allowPaste && value.isEmpty()) {
+                Text(
+                    "Paste",
+                    Modifier.clip(RoundedCornerShape(10.dp)).clickable {
+                        val clip = context.getSystemService(android.content.ClipboardManager::class.java)?.primaryClip
+                        val pasted = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                        if (pasted.isNotEmpty()) onChange(pasted)
+                    }.padding(horizontal = 8.dp, vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            } else if (value.isNotEmpty() && !secret) {
+                Btn(Icons.Close, "Clear", size = 18) { onChange("") }
+            }
+        },
+        onChange = onChange,
+    )
+}
 
 @Composable
 private fun LinkDialog(a: MainActivity, close: () -> Unit) {
@@ -550,7 +1084,7 @@ private fun AddDialog(a: MainActivity, close: () -> Unit, done: (String) -> Unit
         1 -> url.isNotBlank() && user.isNotBlank() && pass.isNotBlank()
         else -> url.isNotBlank()
     }
-    Box2("Add my channels", close, if (busy) "Loading…" else "Add", enabled = ready, onYes = {
+    Box2("Add my channels", close, "Add", enabled = ready, onYes = {
         busy = true; problem = null
         scope.launch {
             val target = when (mode) {

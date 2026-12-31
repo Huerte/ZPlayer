@@ -432,7 +432,22 @@ fun MediaList(a: MainActivity, items: List<Media>, playlist: Long? = null, cover
             }
         } else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
             if (header != null) item { header() }
-            items(items, key = { it.path }, contentType = { 1 }) { m -> MediaRow(a, m, progress[m.key], if (selecting) m.path in chosen else null, formatsByPath[m.path].orEmpty(), { long(m) }, { menu = listOf(m) }, cover) { open(m) } }
+            items(items, key = { it.path }, contentType = { 1 }) { m ->
+                SwipeLeftToRemove(
+                    itemKey = "${playlist ?: 0L}_${m.path}",
+                    enabled = playlist != null && !selecting,
+                    label = if (playlist == Db.FAVORITES) "Unfavorite" else "Remove",
+                    onRemove = {
+                        if (playlist != null) {
+                            app.db.removeFromPlaylist(playlist, listOf(m.path))
+                            val msg = if (playlist == Db.FAVORITES) "Removed from favorites" else "Removed from playlist"
+                            app.toast(msg, "Undo") { app.db.addToPlaylist(playlist, listOf(m.path)) }
+                        }
+                    },
+                ) {
+                    MediaRow(a, m, progress[m.key], if (selecting) m.path in chosen else null, formatsByPath[m.path].orEmpty(), { long(m) }, { menu = listOf(m) }, cover) { open(m) }
+                }
+            }
         }
     }
     menu?.let { MediaMenu(a, it, playlist, { menu = null }) { menu = null; a.nav.selecting = false } }
@@ -530,7 +545,7 @@ fun MediaMenu(a: MainActivity, items: List<Media>, playlist: Long?, onClose: () 
                 val movie = remember(items, all) { items.all { app.movies.isMovie(it, all.orEmpty()) } }
                 Line(if (movie) "Remove from Movies" else "Add to Movies", icon = Icons.Film) { app.movies.mark(items, !movie); app.toast(if (movie) "Removed from Movies. The file stays on your phone." else "Added to Movies"); onDone() }
             }
-            if (playlist != null) Line("Remove from playlist", icon = Icons.Close) { app.db.removeFromPlaylist(playlist, items.map { it.path }); onDone() }
+            if (playlist != null) Line(if (playlist == Db.FAVORITES) "Remove from favorites" else "Remove from playlist", icon = Icons.Close) { app.db.removeFromPlaylist(playlist, items.map { it.path }); onDone() }
             Line("Delete", icon = Icons.Trash) { needWrite("trash") }
             Line("Share", icon = Icons.Share) { a.share(items); onDone() }
             if (one != null) Line("Rename", icon = Icons.Pencil) { needWrite("rename") }
@@ -726,17 +741,48 @@ fun MiniPlayer(a: MainActivity) {
     val hub = a.app.hub
     val m = hub.current ?: return
     if (hub.floating) return
-    Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainer).clickable { if (m.audio) a.nav.go(Screen.NowPlaying) else a.startActivity(android.content.Intent(a, app.myplayer.PlayerActivity::class.java).setAction("return")) }) {
-        LinearProgressIndicator({ if (hub.duration > 0) (hub.position.toFloat() / hub.duration).coerceIn(0f, 1f) else 0f }, Modifier.fillMaxWidth().height(2.dp), trackColor = Color(0x4D979797), drawStopIndicator = {})
+    val loadingLive = (hub.buffering || hub.reconnecting) && hub.error == null && (m.live || hub.duration <= 0)
+    val subText = when {
+        hub.reconnecting -> "Low signal · Reconnecting (${hub.reconnectAttempt}/${hub.reconnectMax})…"
+        hub.error != null -> if (hub.tv != null) "Unreachable on ${hub.tv!!.name} · Tap retry" else "Unavailable · Tap retry"
+        hub.tv != null && !hub.tvLinked -> "Reconnecting to ${hub.tv!!.name}…"
+        hub.tv != null && hub.buffering -> "Loading on ${hub.tv!!.name}…"
+        hub.tv != null && hub.signalWeak -> "Playing on ${hub.tv!!.name} · Weak signal"
+        hub.tv != null && !hub.wantsPlay -> "Paused on ${hub.tv!!.name}"
+        hub.tv != null -> "Playing on ${hub.tv!!.name}"
+        m.live && hub.buffering -> "Loading…"
+        m.live && !hub.wantsPlay -> "Live · Paused"
+        m.live -> "Live"
+        else -> listOf("${time(hub.position)}/${time(hub.duration)}", m.artist).filter { it.isNotEmpty() }.joinToString(" · ")
+    }
+    val subColor = when {
+        hub.error != null -> Color(0xFFFF8A80)
+        hub.reconnecting || hub.signalWeak -> Color(0xFFFFB300)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainer).clickable {
+        if (m.audio) a.nav.go(Screen.NowPlaying)
+        else a.startActivity(android.content.Intent(a, app.myplayer.PlayerActivity::class.java).setAction("return"))
+    }) {
+        if (loadingLive) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), trackColor = Color(0x4D979797))
+        } else {
+            LinearProgressIndicator({ if (hub.duration > 0) (hub.position.toFloat() / hub.duration).coerceIn(0f, 1f) else 0f }, Modifier.fillMaxWidth().height(2.dp), trackColor = Color(0x4D979797), drawStopIndicator = {})
+        }
         Row(Modifier.padding(start = 16.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Picture(m, null, Modifier.size(40.dp))
+            if (m.live) ChannelLogo(a.app.channels.find(m.uri.toString())?.logo.orEmpty(), m.name, Modifier.size(52.dp, 36.dp))
+            else Picture(m, null, Modifier.size(40.dp))
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(if (m.uri.scheme == "vault") "Private video" else m.label, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(hub.tv?.let { "Playing on ${it.name}" } ?: if (m.live) "Live" else listOf("${time(hub.position)}/${time(hub.duration)}", m.artist).filter { it.isNotEmpty() }.joinToString(" · "), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Text(subText, fontSize = 12.sp, color = subColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Btn(if (hub.wantsPlay && !hub.ended) Icons.Pause else Icons.Play, if (hub.wantsPlay) "Pause" else "Play", size = 28) { hub.toggle() }
-            Btn(Icons.Next, "Next") { hub.next() }
-            Btn(Icons.Close, "Stop", size = 20) { hub.stop() }
+            if (hub.error != null || hub.reconnecting) {
+                Btn(Icons.Refresh, "Retry", tint = MaterialTheme.colorScheme.primary) { hub.retryNow() }
+            } else {
+                Btn(if (hub.wantsPlay && !hub.ended) Icons.Pause else Icons.Play, if (hub.wantsPlay) "Pause" else "Play", size = 28) { hub.toggle() }
+            }
+            if (hub.queue.size > 1) Btn(Icons.Next, "Next") { hub.next() }
+            Btn(Icons.Close, "Stop", size = 20) { if (hub.tv != null) hub.stopMedia() else hub.stop() }
         }
     }
 }
@@ -889,13 +935,22 @@ private fun HistoryScreen(a: MainActivity) {
             items(items, { it.key }) { p ->
                 val m = remember(p.uri) { if (p.uri.startsWith("file://")) app.library.find(p.uri.removePrefix("file://")) else null }
                 val media = m ?: app.channels.find(p.uri)?.media() ?: Media(android.net.Uri.parse(p.uri), p.uri.removePrefix("file://").takeIf { p.uri.startsWith("file://") } ?: "", p.title, 0, p.duration, p.time, p.audio, customKey = p.key, live = p.duration <= 0 && (p.uri.startsWith("http://") || p.uri.startsWith("https://")))
-                Row(Modifier.fillMaxWidth().clickable { if (media.audio) a.playMusic(listOf(media), 0) else a.playVideo(listOf(media), 0) }.padding(start = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Picture(media, p, Modifier.width(124.dp).aspectRatio(16f / 9))
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        Text(p.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
-                        Text(if (p.duration <= 0) "Live" else if (p.finished) "Finished" else "${time(p.position)} of ${time(p.duration)}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SwipeLeftToRemove(
+                    itemKey = p.key,
+                    label = "Remove",
+                    onRemove = {
+                        app.db.removeProgress(p.key)
+                        app.toast("Removed from history", "Undo") { app.db.saveProgress(p) }
+                    },
+                ) {
+                    Row(Modifier.fillMaxWidth().clickable { if (media.audio) a.playMusic(listOf(media), 0) else a.playVideo(listOf(media), 0) }.padding(start = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Picture(media, p, Modifier.width(124.dp).aspectRatio(16f / 9))
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text(p.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
+                            Text(if (p.duration <= 0) "Live" else if (p.finished) "Finished" else "${time(p.position)} of ${time(p.duration)}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Btn(Icons.Close, "Remove ${p.title} from history") { app.db.removeProgress(p.key) }
                     }
-                    Btn(Icons.Close, "Remove ${p.title} from history") { app.db.removeProgress(p.key) }
                 }
             }
         }

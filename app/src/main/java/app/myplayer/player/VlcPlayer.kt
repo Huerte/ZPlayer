@@ -32,6 +32,18 @@ import org.videolan.libvlc.interfaces.IVLCVout
 /** One audio or subtitle track as shown in the menus. Shared by both engines. */
 data class Track(val id: String, val name: String, val language: String?, val selected: Boolean)
 
+/** One selectable video quality tier dynamically detected on the current stream. */
+data class VideoTier(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val height: Int,
+    val bitrate: Long,
+    val fps: Int = 0,
+    val castIndex: Int = -1,
+    val selected: Boolean = false,
+)
+
 /** Presents libVLC as a Media3 [Player], so the notification, session and screens treat both engines alike. */
 class VlcPlayer(private val context: Context, audioSession: Int, private val vault: Vault) : SimpleBasePlayer(Looper.getMainLooper()) {
     private val lib = LibVLC(context, arrayListOf("--audiotrack-session-id=$audioSession", "--no-stats", "--network-caching=1500", "--audio-resampler=soxr", "--http-reconnect", "--vout=gles2,none"))
@@ -52,6 +64,7 @@ class VlcPlayer(private val context: Context, audioSession: Int, private val vau
     private var window = 0 to 0
     private var userVolume = 1f
     var software = true
+    var liveCachingMs = 1500
     var headers: Map<String, String> = emptyMap()
     private var played = false
     private var waiting = false
@@ -187,6 +200,9 @@ class VlcPlayer(private val context: Context, audioSession: Int, private val vau
             }
             // With the second flag off, VLC still falls back to software when the hardware decoder fails.
             media.setHWDecoderEnabled(!software, false)
+            if (uri.scheme in setOf("http", "https", "rtsp", "rtmp", "rtmps", "mms", "mmsh", "udp", "rtp")) {
+                media.addOption(":network-caching=${liveCachingMs.coerceIn(1500, 15_000)}")
+            }
             headers.forEach { (k, v) -> when (k) { "User-Agent" -> media.addOption(":http-user-agent=$v"); "Referer" -> media.addOption(":http-referrer=$v") } }
             played = false
             vlc.media = media
