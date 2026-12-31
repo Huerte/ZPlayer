@@ -2,7 +2,7 @@
   <img src="docs/images/icon.png" alt="" width="56" height="56" align="absmiddle">&nbsp;ZPlayer
 </h1>
 
-<p align="center"><b>Watch videos, play music and follow the lyrics on your Android phone. No ads, no account.</b></p>
+<p align="center"><b>Ad-free Android video, music, and IPTV player with on-device speech Auto-sync, synced lyrics, and TV casting. No ads, no account.</b></p>
 
 <p align="center">
   <a href="https://github.com/Huerte/ZPlayer/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Huerte/ZPlayer?color=0dac08"></a>
@@ -26,12 +26,12 @@
 
 | | |
 |---|---|
-| **Video** | Plays most formats, with swipes for volume, brightness and skipping, `Original` / `Fill` / `Stretch` / `1:1` aspect ratios, speed, filters and an equalizer |
-| **Subtitles** | From your phone or downloaded online, with timing you can adjust while watching. Auto-sync fits them to the speech, even when scenes were cut from the video. Drag them to move them, pinch to resize |
-| **Music** | A queue you can reorder, playlists, and lyrics that follow the song. Covers, favorites and repeat are in the notification and on the lock screen |
-| **Network Stream** | Public channels you can search and filter, plus your own `.m3u` / `.m3u8` playlists from a link, a local file, or an Xtream login. Long-press saved lists or channels to rename, refresh, or delete with confirmation |
-| **Cast to TV** | Change subtitles and their timing without restarting the video |
-| **Files** | Favorites with filters and search, private folder, trash, history, and a Movies list that picks out your films |
+| **Auto-sync Subtitles** | Built-in, **100% on-device** speech alignment (Rust + Earshot) that fits subtitles to dialogue automatically, even when scenes were cut or intros differ. Also supports local files, online downloads, drag to move, pinch to resize, and live delay tuning |
+| **Video** | Dual-engine playback (**Media3 + libVLC** with automatic decoder fallback), swipes for volume, brightness and skipping, `Original` / `Fill` / `Stretch` / `1:1` aspect ratios, floating window (PiP), speed, visual filters, and an equalizer |
+| **Music & Lyrics** | Reorderable queue, playlists, synced karaoke lyrics, album covers, favorites, and lock-screen / notification controls with a Close button |
+| **Network Stream & IPTV** | Public channels (`iptv-org`) with category/country counts, search, filtering, favorites, recent history with clear/remove, and automatic live-channel reconnection. Add your own `.m3u` / `.m3u8` playlists by URL, local file, or Xtream login |
+| **Cast to TV** | Chromecast and Google TV playback including live channels. Change subtitles and adjust their timing on the fly without restarting the video |
+| **Privacy & Files** | Encrypted Private Folder with PIN, fingerprint unlock, and recovery code, plus Trash, cleaner, custom color palette themes, history, favorites, and automatic Movies detection |
 
 ## Screenshots
 
@@ -53,10 +53,10 @@ It needs Android 8 or newer on a 64-bit ARM phone, which is most phones.
 > No ads, no tracking and no account. ZPlayer goes online only for what you use: channels, lyrics, subtitle search and casting. For lyrics and subtitles, it sends the name of the song or video, and OpenSubtitles.com also gets a short fingerprint of the video, so the right subtitle is found.
 
 **Good to know**
-- Auto-sync is the last item in the subtitle drawer. It listens to the whole video on your phone, which takes from half a minute to a minute or so for a film, and you can keep watching meanwhile. Nothing is sent anywhere. It works for videos stored on the phone and needs speech to go by, so a film with little talking may not match.
+- **Auto-sync** is the last item in the subtitle drawer. Unlike simple delay sliders, it analyzes the audio track on your phone in Rust using Earshot to align subtitles to speech, even across cut scenes or different intros. It takes roughly 30 to 60 seconds for a film while you keep watching, and sends no audio anywhere. It works on videos stored on the device and needs audible speech.
 - Online subtitles work right away, with no account or key. They come from OpenSubtitles.com and SubSource.
 - Casting works with TVs that have Chromecast or Google TV built in. It was tested on a Sharp Android TV.
-- Channels come from the public list of [iptv-org](https://github.com/iptv-org/iptv), and you can add your own `.m3u` / `.m3u8` playlists by URL, local file, or Xtream server login. ZPlayer hosts no video, and some channels are offline or blocked in some countries. Live broadcast subtitles can be toggled when embedded as separate tracks; captions burned into the video stream cannot be turned off. Watch only what you have the right to watch.
+- Channels come from the public list of [iptv-org](https://github.com/iptv-org/iptv), and you can add your own `.m3u` / `.m3u8` playlists by URL, local file, or Xtream server login. Dropped live channels reconnect automatically with backoff. ZPlayer hosts no video, and some channels are offline or blocked in some countries. Live broadcast subtitles can be toggled when embedded as separate tracks; captions burned into the video stream cannot be turned off. Watch only what you have the right to watch.
 
 ## Build it yourself
 
