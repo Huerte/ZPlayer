@@ -3,7 +3,7 @@
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.." || exit 1
 D="adb -s $1"; WHAT=${2:-app.myplayer.PlaybackTest}
-./gradlew -q :app:assembleRelease :app:assembleReleaseAndroidTest 2>&1 | grep -E '^e: |error:|FAILED|went wrong' && exit 1
+./gradlew -q -PnoShrink :app:assembleRelease :app:assembleReleaseAndroidTest 2>&1 | grep -E '^e: |error:|FAILED|went wrong' && exit 1
 $D install -r app/build/outputs/apk/release/app-release.apk | tail -1
 $D install -r app/build/outputs/apk/androidTest/release/app-release-androidTest.apk | tail -1
 $D logcat -c

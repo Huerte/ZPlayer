@@ -4,7 +4,6 @@
 package app.myplayer.cast
 
 import android.content.Context
-import android.net.Uri
 import android.system.Os
 import android.util.Base64
 import app.myplayer.data.Media

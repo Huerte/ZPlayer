@@ -34,7 +34,10 @@ android {
     buildTypes {
         // Signed with the local debug key, so anyone can build it. Use your own key for builds you share.
         release {
-            isMinifyEnabled = false
+            // R8 leaves out the code and resources that nothing uses. -PnoShrink keeps everything, which the on-phone tests need.
+            isMinifyEnabled = !project.hasProperty("noShrink")
+            isShrinkResources = isMinifyEnabled
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
         }
     }
