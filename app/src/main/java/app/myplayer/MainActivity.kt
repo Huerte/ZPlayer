@@ -22,26 +22,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import app.myplayer.data.Media
 import app.myplayer.ui.*
@@ -50,7 +39,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** The library that is open, so the player can put it away again after a visit from another app. */
         var open: java.lang.ref.WeakReference<MainActivity>? = null
-        private var carried: Nav? = null
+        /** Where the last library was: its screens, filters and scroll positions. The next one picks up from there. */
+        private var carried: Bundle? = null
 
         fun alive(): MainActivity? = open?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
 
@@ -61,8 +51,8 @@ class MainActivity : ComponentActivity() {
         fun makeWay(playerTask: Int) {
             val a = alive() ?: return
             if (a.taskId == playerTask) return
-            // The private folder asks to be unlocked again.
-            carried = a.nav.takeIf { nav -> nav.stack.none { it is Screen.Private } }
+            carried = Bundle().also(a::onSaveInstanceState)
+            a.madeWay = true
             open = null
             a.finishAndRemoveTask()
         }
@@ -70,7 +60,8 @@ class MainActivity : ComponentActivity() {
     val app get() = App.get(this)
     var canRead by mutableStateOf(false)
     var canWrite by mutableStateOf(false)
-    val nav = carried?.also { carried = null } ?: Nav()
+    val nav = Nav()
+    private var madeWay = false
 
     private val ask = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refreshAccess() }
     private var onPlaylistPicked: ((Uri, String?) -> Unit)? = null
@@ -92,7 +83,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(R.style.AppTheme)
-        super.onCreate(savedInstanceState)
+        // Android may also have closed the library behind the player, without handing its state to the new one.
+        val state = savedInstanceState ?: carried
+        carried = null
+        super.onCreate(state)
+        state?.let(nav::restore)
         open = java.lang.ref.WeakReference(this)
         setContent {
             val theme = resolveTheme(app.prefs)
@@ -114,6 +109,8 @@ class MainActivity : ComponentActivity() {
                         BackHandler(nav.stack.size > 1) { nav.back() }
                         val holder = rememberSaveableStateHolder()
                         val screen = nav.stack.last()
+                        // A search that was left starts empty next time.
+                        LaunchedEffect(screen) { if (screen == Screen.Home) holder.removeState("2${Screen.Search}") }
                         val secure = screen is Screen.Private
                         DisposableEffect(secure) {
                             if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -135,7 +132,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() { super.onStart(); refreshAccess() }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        nav.save(outState)
+        carried = Bundle(outState)
+    }
+
     override fun onDestroy() {
+        // Left on purpose: the next start begins at home.
+        if (isFinishing && !madeWay && alive().let { it == null || it === this }) carried = null
         if (open?.get() === this) open = null
         super.onDestroy()
     }

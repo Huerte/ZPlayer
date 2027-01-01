@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,8 +36,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,8 +58,11 @@ private val OWN_ORDERS = listOf("Playlist sequence" to 4, "Group / Topic" to 3, 
 /** The topics people look for first. The others follow from A to Z. */
 private val TOPICS = listOf("News", "Movies", "Sports", "Kids", "Music", "Series", "Entertainment", "General")
 
-/** The channels in order, cut into headed groups. */
-private class Shown(val groups: List<Pair<String, List<Channel>>>) {
+/** Where the search results stand among the lists; the numbers before it are the tabs. */
+private const val SEARCH = 4
+
+/** The channels in order, cut into headed groups. [place] is the tab they belong to and [view] what they were picked and sorted by. */
+private class Shown(val groups: List<Pair<String, List<Channel>>>, val place: Int = 0, val view: String = "") {
     val flat = groups.flatMap { it.second }
     /** Row number of every header, for the index at the side. */
     val starts = buildMap { var n = 0; groups.forEach { (h, l) -> put(h, n); n += l.size + 1 } }
@@ -115,6 +115,7 @@ fun ChannelsScreen(a: MainActivity) {
     var own by rememberSaveable { mutableStateOf("") } // one of the user's own lists, or all of them
     var ownTopic by rememberSaveable { mutableStateOf("") }
     var ownCountry by rememberSaveable { mutableStateOf("") }
+    var ownText by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
     var searchAllScope by rememberSaveable { mutableStateOf(false) }
     var text by rememberSaveable { mutableStateOf("") }
@@ -131,7 +132,10 @@ fun ChannelsScreen(a: MainActivity) {
     var pullingRefresh by remember { mutableStateOf(false) }
     var categorySheet by remember { mutableStateOf("") } // "", "all", "own", "playlists"
     val haptic = LocalHapticFeedback.current
-    val state = rememberLazyListState()
+    // Every tab and the search keep their own place, which also survives a visit to the player.
+    val states = List(SEARCH + 1) { rememberLazyListState() }
+    val views = rememberSaveable { Array(SEARCH + 1) { "" } }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { lib.load() }
 
@@ -150,12 +154,21 @@ fun ChannelsScreen(a: MainActivity) {
     val activeSort = if (tab == 3) p.ownStreamSort else p.streamSort
     // Searching from Favorites, Recent, or Mine scopes to that tab first, with a one-tap switch to All channels.
     val shown by produceState<Shown?>(
-        null, all, tab, topic, country, own, ownTopic, ownCountry, searching, searchAllScope, text,
+        null, all, tab, topic, country, own, ownTopic, ownCountry, ownText, searching, searchAllScope, text,
         p.streamSort, p.ownStreamSort, watched, seed, if (tab == 1 || (searching && !searchAllScope && tab == 1)) favorites else null,
     ) {
-        val words = if (searching) text.lowercase().split(' ').filter { it.isNotEmpty() } else emptyList()
+        val words = (if (searching) text else if (tab == 3) ownText else "").lowercase().split(' ').filter { it.isNotEmpty() }
+        val place = if (searching) SEARCH else tab
+        val view = when (place) {
+            0 -> "${p.streamSort}|$topic|$country|$seed"
+            1 -> "${p.streamSort}|$seed"
+            2 -> "recent"
+            3 -> "${p.ownStreamSort}|$own|$ownTopic|$ownCountry|$ownText|$seed"
+            else -> "$text|$searchAllScope|$tab"
+        }
         val scopedSearch = searching && !searchAllScope && tab != 0
         value = withContext(Dispatchers.Default) {
+            fun matches(c: Channel) = words.isEmpty() || "${c.name} ${c.country} ${c.category} ${c.note} ${c.list}".lowercase().let { s -> words.all { it in s } }
             val list = all?.filter { c ->
                 val inTab = when (tab) {
                     1 -> c.url in favorites
@@ -164,24 +177,37 @@ fun ChannelsScreen(a: MainActivity) {
                     else -> true
                 }
                 when {
-                    searching -> (!scopedSearch || inTab) && (words.isEmpty() || "${c.name} ${c.country} ${c.category} ${c.note} ${c.list}".lowercase().let { s -> words.all { it in s } })
+                    searching -> (!scopedSearch || inTab) && matches(c)
                     tab == 0 -> (topic.isEmpty() || c.category == topic) && (country.isEmpty() || c.country == country)
                     tab == 1 -> inTab
                     tab == 2 -> inTab
-                    else -> inTab && (ownTopic.isEmpty() || c.category == ownTopic) && (ownCountry.isEmpty() || c.country == ownCountry)
+                    else -> inTab && (ownTopic.isEmpty() || c.category == ownTopic) && (ownCountry.isEmpty() || c.country == ownCountry) && matches(c)
                 }
             }?.distinctBy { it.url }
             when {
                 tab == 2 && (!searching || scopedSearch) -> list?.let { l -> Shown(listOf("" to l.sortedByDescending { watched[it.url] })) }
                 tab == 3 && (!searching || scopedSearch) -> list?.let { arrange(it, p.ownStreamSort, seed, home) }
                 else -> list?.let { arrange(it, p.streamSort, seed, home) }
-            }
+            }?.let { Shown(it.groups, place, view) }
         }
     }
-    LaunchedEffect(p.streamSort, p.ownStreamSort, topic, country, own, ownTopic, ownCountry, tab, seed) { state.scrollToItem(0) }
+    val state = states[shown?.place ?: tab]
+    // Starts from the top when a filter or the order changed, and only then.
+    DisposableEffect(shown) {
+        shown?.let { s ->
+            val list = states[s.place]
+            // A channel that was just watched moves to the top of Recent, which should stay in view.
+            if (views[s.place] != s.view || s.place == 2 && list.firstVisibleItemIndex == 0) list.requestScrollToItem(0)
+            views[s.place] = s.view
+        }
+        onDispose { }
+    }
+    androidx.activity.compose.BackHandler(tab == 3 && ownText.isNotEmpty() && !searching) { ownText = ""; focusManager.clearFocus() }
     androidx.activity.compose.BackHandler(searching) { searching = false; text = "" }
 
     fun play(c: Channel, forceReload: Boolean = false) {
+        // Otherwise the keyboard is back up when the player closes.
+        focusManager.clearFocus()
         val alreadyActive = !forceReload && hub.current?.uri?.toString() == c.url && hub.error == null && (hub.playing || hub.buffering || hub.wantsPlay)
         if (alreadyActive) {
             // Tapping the already-playing channel opens the full player/remote screen instead of restarting the stream.
@@ -201,7 +227,7 @@ fun ChannelsScreen(a: MainActivity) {
     val filtered = topic.isNotEmpty() || country.isNotEmpty()
     val ownFiltered = ownTopic.isNotEmpty() || ownCountry.isNotEmpty()
     fun clear() { topic = ""; country = "" }
-    fun clearOwnFilters() { ownTopic = ""; ownCountry = "" }
+    fun clearOwnFilters() { ownTopic = ""; ownCountry = ""; ownText = "" }
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val scopeLabel = when (tab) {
         1 -> "Favorites"
@@ -215,7 +241,7 @@ fun ChannelsScreen(a: MainActivity) {
             Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainer)) {
                 Row(Modifier.height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                     val focus = remember { FocusRequester() }
-                    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+                    LaunchedEffect(Unit) { if (text.isEmpty()) runCatching { focus.requestFocus() } }
                     Btn(Icons.Back, "Close search", Modifier.padding(start = 4.dp)) { searching = false; text = "" }
                     SearchField(
                         text,
@@ -244,7 +270,7 @@ fun ChannelsScreen(a: MainActivity) {
                     Triple("Refresh", Icons.Refresh) { lib.load(true) },
                 ))
             }
-            Tabs(listOf("ALL", "FAVORITES", "RECENT", "MINE"), tab) { tab = it }
+            Tabs(listOf("ALL", "FAVORITES", "RECENT", "MINE"), tab) { if (tab == it) scope.launch { states[it].scrollToItem(0) } else { focusManager.clearFocus(); tab = it } }
             if (tab == 0) {
                 val uniqueAll = remember(all) { all?.distinctBy { it.url }.orEmpty() }
                 val inCountry = remember(uniqueAll, country) { if (country.isEmpty()) uniqueAll else uniqueAll.filter { it.country == country } }
@@ -265,10 +291,11 @@ fun ChannelsScreen(a: MainActivity) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Pill("Everything", topic.isEmpty()) { topic = "" }
-                        quickTopics.forEach { n -> Pill(n, topic == n) { topic = if (topic == n) "" else n } }
+                        // Ahead of the topics, or it would sit past the edge of the screen.
                         if (names.size > quickTopics.size) {
                             FilterChipBtn("Categories", active = false, icon = Icons.GridStyle) { categorySheet = "all" }
                         }
+                        quickTopics.forEach { n -> Pill(n, topic == n) { topic = if (topic == n) "" else n } }
                     }
                 }
                 Row(
@@ -318,7 +345,7 @@ fun ChannelsScreen(a: MainActivity) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (lib.lists.size in 2..3) {
-                            Pill("Everything", own.isEmpty()) { own = ""; clearOwnFilters() }
+                            Pill("All lists", own.isEmpty()) { own = ""; clearOwnFilters() }
                             lib.lists.forEach { l ->
                                 Pill(l.name, own == l.name, onLongClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -344,35 +371,37 @@ fun ChannelsScreen(a: MainActivity) {
                         if (activeList != null) manageList = activeList else dialog = "lists"
                     }
                 }
-                // Row 2: Compact group/country picker + subtle count + sort (replaces noisy horizontal group conveyor belt).
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, bottom = 2.dp),
+                // Row 2: the biggest groups one tap away, like the topics in ALL. The sheet has the rest.
+                val someGroups = groupNames.size > 1 || ownTopic.isNotEmpty()
+                val someCountries = hasOwnCountries || ownCountry.isNotEmpty()
+                if (someGroups || someCountries) Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (groupNames.size > 1) {
-                        FilterChipBtn(
-                            text = ownTopic.ifEmpty { "Groups (${groupNames.size})" },
-                            active = ownTopic.isNotEmpty(),
-                            icon = Icons.GridStyle,
-                        ) { categorySheet = "own" }
+                    val quickGroups = remember(groupNames, groupCounts, ownTopic) {
+                        val top = groupNames.sortedWith(compareBy({ it == "Other" }, { -(groupCounts[it] ?: 0) })).take(3)
+                        if (ownTopic.isNotEmpty() && ownTopic !in top) listOf(ownTopic) + top.take(2) else top
                     }
-                    if (hasOwnCountries || ownCountry.isNotEmpty()) {
-                        FilterChipBtn(
-                            text = ownCountry.ifEmpty { "Country" },
-                            active = ownCountry.isNotEmpty(),
-                            icon = Icons.Globe,
-                        ) { dialog = "ownCountry" }
+                    Pill(if (someGroups) "All groups" else "All countries", !ownFiltered) { ownTopic = ""; ownCountry = "" }
+                    if (someGroups) {
+                        if (groupNames.size > quickGroups.size) FilterChipBtn("Groups (${groupNames.size})", active = false, icon = Icons.GridStyle) { categorySheet = "own" }
+                        quickGroups.forEach { n -> Pill(n, ownTopic == n) { ownTopic = if (ownTopic == n) "" else n } }
                     }
-                    if (ownFiltered) TextButton({ clearOwnFilters() }) { Text("Clear", fontSize = 13.sp) }
-                    Spacer(Modifier.weight(1f))
-                    val count = shown?.flat?.size ?: ownItems.size
-                    Text(
-                        if (groupNames.size <= 1 && !hasOwnCountries) "${fmtCount(count)} ${if (count == 1) "channel" else "channels"}" else fmtCount(count),
-                        fontSize = 12.sp,
-                        color = quiet,
-                        maxLines = 1,
-                    )
+                    if (someCountries) FilterChipBtn(ownCountry.ifEmpty { "Country" }, active = ownCountry.isNotEmpty(), icon = Icons.Globe) { dialog = "ownCountry" }
+                }
+                // Row 3: type to narrow the list down. This also works for playlists that come without groups.
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SearchField(
+                        ownText,
+                        "Filter ${ownTopic.ifEmpty { activeOwnName }}",
+                        Modifier.weight(1f).clip(RoundedCornerShape(21.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 8.dp),
+                    ) { ownText = it }
+                    Text(fmtCount(shown?.takeIf { it.place == 3 }?.flat?.size ?: ownItems.size), fontSize = 12.sp, color = quiet, maxLines = 1)
                     Btn(Icons.UpDown, "Sort $activeOwnName", size = 20) { dialog = "ownOrder" }
                 }
             } else if ((tab == 1 || tab == 2) && shown?.flat?.isNotEmpty() == true) {
@@ -426,7 +455,7 @@ fun ChannelsScreen(a: MainActivity) {
                     ) { searchAllScope = true }
                     tab == 1 -> Empty("Tap the heart next to a channel to keep it here.", pull = true)
                     tab == 2 -> Empty("Channels you watch show up here.", pull = true)
-                    tab == 3 && ownFiltered -> Empty("No channels in $activeOwnName match this filter.", "Clear filter", pull = true) { clearOwnFilters() }
+                    tab == 3 && (ownFiltered || ownText.isNotBlank()) -> Empty("No channels in $activeOwnName match this filter.", "Clear filter", pull = true) { clearOwnFilters() }
                     tab == 3 -> Empty("Have channels from a TV provider or an .m3u file? Add them here.", "Add my channels", pull = true) { dialog = "add" }
                     else -> Empty("No channels here.", if (filtered) "Show all channels" else null, pull = true) { clear() }
                 }
@@ -546,7 +575,7 @@ fun ChannelsScreen(a: MainActivity) {
         "country" -> CountryDialog(remember(all, topic) { all.orEmpty().filter { it.country.isNotEmpty() && (topic.isEmpty() || it.category == topic) }.map { it.country }.toSet() }, country, { dialog = "" }) { country = it }
         "ownCountry" -> CountryDialog(remember(all, own, ownTopic) { all.orEmpty().filter { it.list.isNotEmpty() && (own.isEmpty() || it.list == own) && it.country.isNotEmpty() && (ownTopic.isEmpty() || it.category == ownTopic) }.map { it.country }.toSet() }, ownCountry, { dialog = "" }) { ownCountry = it }
         "url" -> LinkDialog(a) { dialog = "" }
-        "add" -> AddDialog(a, { dialog = "" }) { tab = 3; own = if (lib.lists.size > 1) it else ""; dialog = "" }
+        "add" -> AddDialog(a, { dialog = "" }) { tab = 3; clearOwnFilters(); own = if (lib.lists.size > 1) it else ""; dialog = "" }
         "lists" -> Box2("My channel lists", { dialog = "" }, "Add", "Close", onYes = { dialog = "add" }) {
             if (lib.lists.isEmpty()) Text("Channels you add from a TV provider are listed here.", Modifier.padding(22.dp, 6.dp), color = quiet)
             lib.lists.forEach { l ->
@@ -560,7 +589,7 @@ fun ChannelsScreen(a: MainActivity) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     dialog = ""
                     manageList = l
-                }) { tab = 3; own = if (lib.lists.size > 1) l.name else ""; dialog = "" }
+                }) { val name = if (lib.lists.size > 1) l.name else ""; if (own != name) clearOwnFilters(); tab = 3; own = name; dialog = "" }
             }
         }
         "rename" -> {
@@ -611,6 +640,7 @@ fun ChannelsScreen(a: MainActivity) {
             "This removes the list and its $count ${if (count == 1) "channel" else "channels"} from this phone.",
             "Delete",
             onYes = {
+                if (own == l.name || lib.lists.size == 1) clearOwnFilters()
                 if (own == l.name) own = ""
                 lib.remove(l)
                 if (lib.lists.size <= 1) own = ""

@@ -35,7 +35,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,7 +63,7 @@ import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
-sealed interface Screen {
+sealed interface Screen : java.io.Serializable {
     data object Home : Screen
     data object Search : Screen
     data class FolderView(val path: String, val audio: Boolean) : Screen
@@ -92,6 +91,22 @@ class Nav {
     var selecting by mutableStateOf(false)
     fun go(s: Screen) { selecting = false; if (stack.last() != s) stack.add(s) }
     fun back() { selecting = false; if (stack.size > 1) stack.removeAt(stack.size - 1) }
+
+    /** Stored as bytes, so a state saved by another version of the app is skipped instead of crashing. */
+    fun save(to: android.os.Bundle) {
+        // The private folder asks to be unlocked again, so it isn't kept.
+        val open = ArrayList(stack.takeWhile { it !is Screen.Private })
+        to.putByteArray("screens", java.io.ByteArrayOutputStream().also { o -> java.io.ObjectOutputStream(o).use { it.writeObject(open) } }.toByteArray())
+        to.putInt("tab", tab)
+    }
+
+    fun restore(from: android.os.Bundle) {
+        val bytes = from.getByteArray("screens") ?: return
+        val open = runCatching { (java.io.ObjectInputStream(bytes.inputStream()).use { it.readObject() } as List<*>).map { it as Screen } }.getOrNull()
+        if (open.isNullOrEmpty()) return
+        stack.clear(); stack.addAll(open)
+        tab = from.getInt("tab")
+    }
 }
 
 private const val DAY = 86_400_000L
@@ -159,6 +174,8 @@ fun AccessScreen(a: MainActivity) = Column(Modifier.fillMaxSize().padding(32.dp)
 private fun HomeScreen(a: MainActivity) {
     val music = a.app.prefs.showMusic
     val tabs = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    // Back goes to the first tab before it leaves the app.
+    BackHandler(a.nav.tab != 0) { a.nav.selecting = false; a.nav.tab = 0 }
     Column {
         Box(Modifier.weight(1f)) {
             tabs.SaveableStateProvider(a.nav.tab) {
@@ -188,11 +205,14 @@ private fun VideoHome(a: MainActivity) {
     val folders = app.prefs.folderView
     var sorting by remember { mutableStateOf(false) }
     if (sorting) SortDialog(app, folders) { sorting = false }
+    // Selecting needs the plain list. The folders come back once it's over.
+    var foldersAgain by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(a.nav.selecting) { if (!a.nav.selecting && foldersAgain) { foldersAgain = false; app.prefs.folderView = true } }
     Column {
         if (!a.nav.selecting) Bar("Video", null) {
             Btn(Icons.Search, "Search") { a.nav.go(Screen.Search) }
             MoreMenu(listOfNotNull(
-                Triple("Select", Icons.Select) { app.prefs.folderView = false; a.nav.selecting = true },
+                Triple("Select", Icons.Select) { foldersAgain = app.prefs.folderView; app.prefs.folderView = false; a.nav.selecting = true },
                 Triple("Network Stream", Icons.Signal) { a.nav.go(Screen.Channels) },
                 Triple("Open File", Icons.Folder) { a.openFile() },
                 Triple("Theme", Icons.Shirt) { a.nav.go(Screen.Themes) },
@@ -452,8 +472,6 @@ fun MediaList(a: MainActivity, items: List<Media>, playlist: Long? = null, cover
     }
     menu?.let { MediaMenu(a, it, playlist, { menu = null }) { menu = null; a.nav.selecting = false } }
 }
-
-private val SUB_BADGES = setOf("srt", "vtt", "ass", "ssa", "smi", "sub")
 
 private fun songLine(m: Media) = listOf(time(m.duration), m.artist).filter { it.isNotEmpty() }.joinToString(" · ")
 
@@ -918,7 +936,8 @@ private fun SearchScreen(a: MainActivity) {
             Btn(Icons.Back, "Back", onClick = a.nav::back)
             SearchField(text, "Search videos and music", Modifier.weight(1f).focusRequester(focus)) { text = it }
         }
-        if (words.isNotEmpty() && found.isEmpty()) Empty("Nothing matches \"$text\".") else MediaList(a, found)
+        Box(Modifier.weight(1f)) { if (words.isNotEmpty() && found.isEmpty()) Empty("Nothing matches \"$text\".") else MediaList(a, found) }
+        MiniPlayer(a)
     }
 }
 

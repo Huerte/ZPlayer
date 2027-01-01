@@ -5,8 +5,6 @@ package app.myplayer.ui
 
 import app.myplayer.BuildConfig
 import androidx.compose.ui.platform.LocalContext
-import android.net.Uri
-import android.content.Intent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,7 +15,6 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.zIndex
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
@@ -37,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -623,6 +621,10 @@ fun PrivateScreen(a: MainActivity) {
 
     fun task(job: suspend () -> Unit) { if (!busy) scope.launch { busy = true; try { job() } catch (e: Exception) { app.toast(e.message ?: "Something went wrong.") } finally { busy = false } } }
 
+    BackHandler(forgot) { forgot = false }
+    // The code is never shown again, so a stray Back must not lose it.
+    BackHandler(code != null) { app.toast("Write the code down first, then tap the button below it.") }
+
     Column(Modifier.fillMaxSize()) {
         when {
             code != null -> {
@@ -701,6 +703,7 @@ private fun ColumnScope.PrivateList(a: MainActivity, task: (suspend () -> Unit) 
     var chosen by remember { mutableStateOf<Media?>(null) }
     var menu by remember { mutableStateOf(false) }
     var newPin by remember { mutableStateOf(false) }
+    BackHandler(newPin) { newPin = false }
     if (newPin) { Bar("Change PIN", { newPin = false }); NewPin(false) { p -> task { withContext(Dispatchers.IO) { app.vault.setPin(p) }; newPin = false; app.toast("PIN changed") } }; return }
     Bar("Private Folder", a.nav::back) { Btn(Icons.Settings, "Private folder settings") { menu = true } }
     val items = list
