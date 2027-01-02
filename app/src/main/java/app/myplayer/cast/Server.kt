@@ -85,7 +85,9 @@ class Server(private val context: Context, private val vault: Vault) : GoogleTv.
             bufferSeconds,
             { list, active, fallback -> onQualities(item, list, active, fallback) },
         ) else null
-        shared.values.forEach { it.clear(); it.relay?.close() }
+        val toRetire = shared.values.toList()
+        toRetire.forEach { it.clear() }
+        if (toRetire.isNotEmpty()) retirePool.execute { toRetire.forEach { runCatching { it.relay?.close() } } }
         val dash = web && "dash" in mime
         val share = Shared(m, mime, relay)
         shared[id] = share
@@ -135,7 +137,20 @@ class Server(private val context: Context, private val vault: Vault) : GoogleTv.
         } finally { runCatching { s.soTimeout = 60_000 }; synchronized(share.lock) { if (share.waiting[slot] === mine) share.waiting.remove(slot) } }
     }
 
-    override fun close() { runCatching { socket.close() }; runCatching { subtitles.close() }; shared.values.forEach { it.clear(); it.relay?.close() }; open.forEach { s -> runCatching { s.close() } }; pool.shutdownNow() }
+    override fun close() {
+        val toRetire = shared.values.toList()
+        shared.clear()
+        toRetire.forEach { it.clear() }
+        val sockets = open.toList()
+        open.clear()
+        retirePool.execute {
+            runCatching { socket.close() }
+            runCatching { subtitles.close() }
+            toRetire.forEach { runCatching { it.relay?.close() } }
+            sockets.forEach { s -> runCatching { s.close() } }
+            pool.shutdownNow()
+        }
+    }
 
     // Requests
 
@@ -307,6 +322,7 @@ class Server(private val context: Context, private val vault: Vault) : GoogleTv.
     companion object {
         private val EMPTY = "WEBVTT\n\n".toByteArray()
         private val URI_PART = Regex("URI=\"([^\"]+)\"")
+        private val retirePool = Executors.newCachedThreadPool { r -> Thread(r, "cast-retire").apply { isDaemon = true } }
 
         fun mediaMime(rawType: String, address: String, ending: String = ""): String {
             val clean = rawType.substringBefore(';').trim().lowercase()

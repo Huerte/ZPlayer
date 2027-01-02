@@ -52,6 +52,7 @@ class PlaybackService : MediaSessionService() {
         hub.onPlayerSwapped = { p -> shown = SessionPlayer(p, hub).also { it.cover = shown.cover; it.coverOf = shown.coverOf }; s.player = shown }
         hub.onItemChanged = { s.setSessionActivity(target(hub)); refresh(hub); drawCover(hub) }
         hub.serviceRunning = true
+        hub.serviceStopping = false
         drawCover(hub)
         // The heart and the repeat mode can also be changed inside the app.
         scope.launch { App.get(this@PlaybackService).db.version.collect { refresh(hub) } }
@@ -116,7 +117,7 @@ class PlaybackService : MediaSessionService() {
                 FORWARD -> hub.seekBy(10_000)
                 REPEAT -> { app.prefs.repeat = CYCLE[(CYCLE.indexOf(app.prefs.repeat) + 1) % CYCLE.size]; refresh(hub) }
                 LIKE -> hub.current?.path?.takeIf { it.isNotEmpty() }?.let { if (liked(hub)) app.db.removeFromPlaylist(Db.FAVORITES, listOf(it)) else app.db.addToPlaylist(Db.FAVORITES, listOf(it)); refresh(hub) }
-                CLOSE -> { hub.stop(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+                CLOSE -> { hub.stop(immediateService = true); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
                 else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -164,7 +165,7 @@ class PlaybackService : MediaSessionService() {
         val hub = App.get(this).hub
         hub.saveProgress()
         if (MainActivity.alive() != null || PlayerActivity.isAlive()) return
-        if (!hub.player.playWhenReady && hub.tv == null) { hub.stop(); stopSelf() }
+        if (!hub.player.playWhenReady && hub.tv == null) { hub.stop(immediateService = true); stopSelf() }
     }
 
     override fun onDestroy() {
@@ -172,11 +173,16 @@ class PlaybackService : MediaSessionService() {
         scope.cancel()
         hub.onPlayerSwapped = {}
         hub.onItemChanged = {}
+        val activePlayback = hub.current != null && (hub.wantsPlay || PlayerActivity.isAlive())
         hub.serviceRunning = false
-        hub.saveProgress()
-        if (hub.tv == null) hub.player.pause()
+        hub.serviceStopping = false
+        if (hub.current != null && !activePlayback) {
+            hub.saveProgress()
+            if (hub.tv == null) hub.player.pause()
+        }
         session?.release() // the hub still owns the player, see SessionPlayer.handleRelease
         session = null
+        if (activePlayback) hub.ensureService()
         super.onDestroy()
     }
 }

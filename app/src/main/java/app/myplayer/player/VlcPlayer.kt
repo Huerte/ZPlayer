@@ -10,6 +10,7 @@ import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -46,10 +47,26 @@ data class VideoTier(
 
 /** Presents libVLC as a Media3 [Player], so the notification, session and screens treat both engines alike. */
 class VlcPlayer(private val context: Context, audioSession: Int, private val vault: Vault) : SimpleBasePlayer(Looper.getMainLooper()) {
-    private val lib = LibVLC(context, arrayListOf("--audiotrack-session-id=$audioSession", "--no-stats", "--network-caching=1500", "--audio-resampler=soxr", "--http-reconnect", "--vout=gles2,none"))
-    private val vlc = MediaPlayer(lib)
+    private val lib = LibVLC(
+        context,
+        arrayListOf(
+            "--audiotrack-session-id=$audioSession",
+            "--no-stats",
+            "--network-caching=1500",
+            "--ipv4-timeout=5000",
+            "--audio-resampler=soxr",
+            "--http-reconnect",
+            "--vout=gles2,none",
+        ),
+    )
     private val handler = Handler(Looper.getMainLooper())
     private val audio = context.getSystemService(AudioManager::class.java)
+    private val livePlayers = java.util.concurrent.atomic.AtomicInteger(0)
+    private var released = false
+    private var activeMedia = false
+    private var prepareSeq = 0
+    private var audioDelayUs = 0L
+    private var subtitleDelayUs = 0L
 
     private var item: MediaItem? = null
     private var descriptor: ParcelFileDescriptor? = null
@@ -68,24 +85,34 @@ class VlcPlayer(private val context: Context, audioSession: Int, private val vau
     var headers: Map<String, String> = emptyMap()
     private var played = false
     private var waiting = false
-    private val begin = Runnable { if (waiting) { waiting = false; vlc.play() } }
+    private val begin = Runnable { if (waiting && !released) { waiting = false; vlc.play() } }
 
     /** Set by the hub. */
     var onTracks: () -> Unit = {}
     var onSize: (Int, Int) -> Unit = { _, _ -> }
 
-    init {
-        vlc.vlcVout.addCallback(object : IVLCVout.Callback {
-            override fun onSurfacesCreated(v: IVLCVout) { begin.run() }
+    private var vlc: MediaPlayer = createPlayer()
+
+    private fun createPlayer(): MediaPlayer {
+        livePlayers.incrementAndGet()
+        val mp = MediaPlayer(lib)
+        if (userVolume != 1f) mp.volume = (userVolume * 100).toInt()
+        mp.vlcVout.addCallback(object : IVLCVout.Callback {
+            override fun onSurfacesCreated(v: IVLCVout) {
+                if (mp === vlc && !released) begin.run()
+            }
             override fun onSurfacesDestroyed(v: IVLCVout) = Unit
         })
-        vlc.setEventListener { e ->
+        mp.setEventListener { e ->
+            if (mp !== vlc || released) return@setEventListener
             when (e.type) {
                 MediaPlayer.Event.Playing -> {
                     phase = Player.STATE_READY
+                    if (audioDelayUs != 0L) mp.audioDelay = audioDelayUs
+                    if (subtitleDelayUs != 0L) mp.spuDelay = subtitleDelayUs
                     if (startAt > 0) { val at = startAt; startAt = 0; seekVlc(at) }
-                    if (speed != 1f) vlc.rate = speed
-                    if (!wantPlay) vlc.pause()
+                    if (speed != 1f) mp.rate = speed
+                    if (!wantPlay) mp.pause()
                     invalidateState()
                     onTracks()
                 }
@@ -102,6 +129,7 @@ class VlcPlayer(private val context: Context, audioSession: Int, private val vau
                 MediaPlayer.Event.EncounteredError -> broken()
             }
         }
+        return mp
     }
 
     private fun broken() {
@@ -159,7 +187,14 @@ class VlcPlayer(private val context: Context, audioSession: Int, private val vau
 
     fun selectAudio(id: String) { vlc.audioTrack = id.toInt(); onTracks() }
     fun selectText(id: String?) { vlc.spuTrack = id?.toInt() ?: -1; onTracks() }
-    fun setDelays(audioUs: Long, subtitleUs: Long) { vlc.audioDelay = audioUs; vlc.spuDelay = subtitleUs }
+    fun setDelays(audioUs: Long, subtitleUs: Long) {
+        audioDelayUs = audioUs
+        subtitleDelayUs = subtitleUs
+        if (activeMedia) {
+            vlc.audioDelay = audioUs
+            vlc.spuDelay = subtitleUs
+        }
+    }
 
     // Media3 player
 
@@ -167,7 +202,7 @@ class VlcPlayer(private val context: Context, audioSession: Int, private val vau
         val b = State.Builder().setAvailableCommands(COMMANDS).setPlayWhenReady(wantPlay, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .setPlaybackParameters(PlaybackParameters(speed)).setPlayerError(error).setVolume(userVolume)
         val m = item ?: return b.setPlaybackState(Player.STATE_IDLE).build()
-        val length = vlc.length
+        val length = if (activeMedia) vlc.length else 0L
         return b.setPlaylist(listOf(MediaItemData.Builder(m.mediaId).setMediaItem(m).setMediaMetadata(m.mediaMetadata)
             .setDurationUs(if (length > 0) length * 1000 else C.TIME_UNSET).setIsSeekable(length > 0).setIsDynamic(length <= 0).build()))
             .setCurrentMediaItemIndex(0).setPlaybackState(phase).setContentPositionMs { position() }.build()
@@ -176,6 +211,7 @@ class VlcPlayer(private val context: Context, audioSession: Int, private val vau
     private fun position() = when {
         startAt > 0 -> startAt
         pendingSeek >= 0 -> pendingSeek
+        !activeMedia -> 0L
         phase == Player.STATE_ENDED -> vlc.length.coerceAtLeast(0)
         else -> vlc.time.coerceAtLeast(0)
     }
@@ -191,20 +227,70 @@ class VlcPlayer(private val context: Context, audioSession: Int, private val vau
 
     override fun handlePrepare(): ListenableFuture<*> {
         val uri = item?.localConfiguration?.uri ?: return done()
+        if (released) return done()
+        if (activeMedia) halt()
         error = null
+        played = false
+        phase = Player.STATE_BUFFERING
+        val seq = ++prepareSeq
+        val sw = software
+        val cacheMs = liveCachingMs
+        val reqHeaders = headers.toMap()
+        if (uri.scheme == "vault" || uri.scheme == "content") {
+            // Opening encrypted vault readers or external ContentProviders can block on disk/IPC; run off the UI thread.
+            teardownPool.execute {
+                val opened = runCatching {
+                    if (uri.scheme == "vault") vault.openDescriptor(uri)
+                    else context.contentResolver.openFileDescriptor(uri, "r") ?: throw java.io.FileNotFoundException()
+                }
+                handler.post {
+                    val fd = opened.getOrNull()
+                    if (seq != prepareSeq || released) {
+                        if (fd != null) teardownPool.execute { runCatching { fd.close() } }
+                        return@post
+                    }
+                    if (fd == null) {
+                        val ex = opened.exceptionOrNull()
+                        phase = Player.STATE_IDLE
+                        error = PlaybackException(
+                            ex?.message,
+                            ex,
+                            if (ex is java.io.FileNotFoundException) PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND else PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                        )
+                        invalidateState()
+                        return@post
+                    }
+                    descriptor = fd
+                    startMedia(Media(lib, fd.fileDescriptor), uri, sw, cacheMs, reqHeaders)
+                    invalidateState()
+                }
+            }
+            return done()
+        }
         try {
-            val media = when (uri.scheme) {
-                "vault" -> Media(lib, vault.openDescriptor(uri).also { descriptor = it }.fileDescriptor)
-                "content" -> Media(lib, (context.contentResolver.openFileDescriptor(uri, "r") ?: throw java.io.FileNotFoundException()).also { descriptor = it }.fileDescriptor)
-                else -> Media(lib, uri)
-            }
+            startMedia(Media(lib, uri), uri, sw, cacheMs, reqHeaders)
+        } catch (e: Exception) {
+            phase = Player.STATE_IDLE
+            error = PlaybackException(e.message, e, if (e is java.io.FileNotFoundException) PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND else PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+        }
+        return done()
+    }
+
+    private fun startMedia(media: Media, uri: Uri, sw: Boolean, cacheMs: Int, reqHeaders: Map<String, String>) {
+        try {
             // With the second flag off, VLC still falls back to software when the hardware decoder fails.
-            media.setHWDecoderEnabled(!software, false)
-            if (uri.scheme in setOf("http", "https", "rtsp", "rtmp", "rtmps", "mms", "mmsh", "udp", "rtp")) {
-                media.addOption(":network-caching=${liveCachingMs.coerceIn(1500, 15_000)}")
+            media.setHWDecoderEnabled(!sw, false)
+            if (uri.scheme in NETWORK_SCHEMES) {
+                media.addOption(":network-caching=${cacheMs.coerceIn(1500, 15_000)}")
             }
-            headers.forEach { (k, v) -> when (k) { "User-Agent" -> media.addOption(":http-user-agent=$v"); "Referer" -> media.addOption(":http-referrer=$v") } }
+            reqHeaders.forEach { (k, v) ->
+                when (k) {
+                    "User-Agent" -> media.addOption(":http-user-agent=$v")
+                    "Referer" -> media.addOption(":http-referrer=$v")
+                }
+            }
             played = false
+            activeMedia = true
             vlc.media = media
             media.release()
             phase = Player.STATE_BUFFERING
@@ -213,17 +299,18 @@ class VlcPlayer(private val context: Context, audioSession: Int, private val vau
             waiting = true
             if (vlc.vlcVout.areViewsAttached()) begin.run() else handler.postDelayed(begin, 800)
         } catch (e: Exception) {
+            runCatching { media.release() }
+            activeMedia = false
             phase = Player.STATE_IDLE
             error = PlaybackException(e.message, e, if (e is java.io.FileNotFoundException) PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND else PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
         }
-        return done()
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         wantPlay = playWhenReady
         resumeOnGain = false
-        if (playWhenReady) { takeFocus(); if (!waiting && (phase == Player.STATE_READY || phase == Player.STATE_BUFFERING)) vlc.play() }
-        else if (vlc.isPlaying) vlc.pause()
+        if (playWhenReady) { takeFocus(); if (activeMedia && !waiting && (phase == Player.STATE_READY || phase == Player.STATE_BUFFERING)) vlc.play() }
+        else if (activeMedia && vlc.isPlaying) vlc.pause()
         return done()
     }
 
@@ -231,7 +318,7 @@ class VlcPlayer(private val context: Context, audioSession: Int, private val vau
         val to = if (positionMs == C.TIME_UNSET) 0 else positionMs
         when (phase) {
             Player.STATE_ENDED -> { startAt = to; handlePrepare() } // VLC needs a fresh start after the end
-            Player.STATE_READY, Player.STATE_BUFFERING -> if (startAt > 0) startAt = to else seekVlc(to)
+            Player.STATE_READY, Player.STATE_BUFFERING -> if (!activeMedia || startAt > 0) startAt = to else seekVlc(to)
             else -> startAt = to
         }
         return done()
@@ -239,20 +326,58 @@ class VlcPlayer(private val context: Context, audioSession: Int, private val vau
 
     private fun seekVlc(to: Long) { pendingSeek = to; pendingSince = SystemClock.elapsedRealtime(); vlc.time = to }
 
-    override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> { speed = playbackParameters.speed; vlc.rate = speed; return done() }
+    override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> { speed = playbackParameters.speed; if (activeMedia) vlc.rate = speed; return done() }
     override fun handleSetVolume(volume: Float): ListenableFuture<*> { userVolume = volume; vlc.volume = (volume * 100).toInt(); return done() }
     override fun handleStop(): ListenableFuture<*> { halt(); return done() }
-    override fun handleRelease(): ListenableFuture<*> { halt(); detach(); vlc.release(); lib.release(); return done() }
+    override fun handleRelease(): ListenableFuture<*> {
+        if (released) return done()
+        released = true
+        val attached = view
+        view = null
+        halt(rotate = false)
+        if (attached != null && vlc.vlcVout.areViewsAttached()) vlc.vlcVout.detachViews()
+        return done()
+    }
 
-    private fun halt() {
+    /**
+     * Never calls [MediaPlayer.stop] on the main thread: libVLC joins its input/demux thread synchronously and will
+     * freeze the UI for up to 15-20s if a network socket is mid-connect or unresponsive. Instead, the active player
+     * is silenced, detached, and retired onto [teardownPool] while a fresh [MediaPlayer] takes over immediately.
+     */
+    private fun halt(rotate: Boolean = true) {
+        prepareSeq++
         waiting = false
         handler.removeCallbacks(begin)
-        if (phase != Player.STATE_IDLE || vlc.hasMedia()) vlc.stop()
         phase = Player.STATE_IDLE
         pendingSeek = -1
         dropFocus()
-        descriptor?.close()
+        val oldDesc = descriptor
         descriptor = null
+        val wasActive = activeMedia
+        activeMedia = false
+        if (wasActive || !rotate) {
+            val old = vlc
+            old.setEventListener(null)
+            runCatching { old.volume = 0 }
+            if (old.vlcVout.areViewsAttached()) old.vlcVout.detachViews()
+            if (rotate && !released) {
+                vlc = createPlayer()
+                view?.let { v ->
+                    vlc.vlcVout.run { setVideoView(v); attachViews() }
+                    applyWindow()
+                }
+            }
+            teardownPool.execute {
+                runCatching { if (wasActive || old.hasMedia()) old.stop() }
+                runCatching { old.release() }
+                runCatching { oldDesc?.close() }
+                if (livePlayers.decrementAndGet() == 0 && released) {
+                    runCatching { lib.release() }
+                }
+            }
+        } else if (oldDesc != null) {
+            teardownPool.execute { runCatching { oldDesc.close() } }
+        }
     }
 
     private fun done(): ListenableFuture<*> = Futures.immediateVoidFuture()
@@ -288,6 +413,10 @@ class VlcPlayer(private val context: Context, audioSession: Int, private val vau
     }
 
     private companion object {
+        val NETWORK_SCHEMES = setOf("http", "https", "rtsp", "rtmp", "rtmps", "mms", "mmsh", "mmst", "udp", "rtp", "ftp", "smb")
+        val teardownPool: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newCachedThreadPool { r ->
+            Thread(r, "vlc-teardown").apply { isDaemon = true }
+        }
         val COMMANDS: Player.Commands = Player.Commands.Builder().addAll(
             COMMAND_PLAY_PAUSE, COMMAND_PREPARE, COMMAND_STOP, COMMAND_RELEASE, COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, COMMAND_SEEK_TO_DEFAULT_POSITION,
             COMMAND_SEEK_BACK, COMMAND_SEEK_FORWARD, COMMAND_SET_SPEED_AND_PITCH, COMMAND_SET_MEDIA_ITEM, COMMAND_CHANGE_MEDIA_ITEMS,

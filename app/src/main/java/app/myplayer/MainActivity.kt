@@ -132,6 +132,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() { super.onStart(); refreshAccess() }
 
+    override fun onResume() {
+        super.onResume()
+        // Returning from the player resets the tap guard so picking another channel or video responds on the first tap.
+        lastLaunchAt = 0L
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         nav.save(outState)

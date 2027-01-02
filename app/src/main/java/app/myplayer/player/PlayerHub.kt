@@ -71,7 +71,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     private val session = context.getSystemService(AudioManager::class.java).generateAudioSessionId()
     private val delays = Delays()
     private val http = DefaultHttpDataSource.Factory()
-    private val exo by lazy { buildExo(context, delays, session, vault, http, effects.room).also { it.addListener(listener) } }
+    private val exo: androidx.media3.exoplayer.ExoPlayer by lazy { buildExo(context, delays, session, vault, http, effects.room).also { it.addListener(listener) } }
     private var vlcOrNull: VlcPlayer? = null
     private val vlc: VlcPlayer
         get() = vlcOrNull ?: VlcPlayer(context, session, vault).also { v ->
@@ -91,6 +91,10 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     var onPlayerSwapped: (Player) -> Unit = {}
     var onItemChanged: () -> Unit = {}
     var serviceRunning = false
+    var serviceStopping = false
+    private var serviceStopJob: Job? = null
+    /** Monotonic session counter so closing screens never pause or clobber a newly opened stream. */
+    var playGeneration by mutableLongStateOf(0L); private set
 
     // What the screens show
     var queue by mutableStateOf<List<Media>>(emptyList()); private set
@@ -106,6 +110,32 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     var duration by mutableLongStateOf(0L); private set
     var videoWidth by mutableIntStateOf(0); private set
     var videoHeight by mutableIntStateOf(0); private set
+    var videoFps by mutableStateOf(0f); private set
+    private val enhancerCaps by lazy { DeviceEnhancerCaps.detect(context) }
+    var enhancerDriverFailed by mutableStateOf(false); private set
+    private var thermalStatus by mutableIntStateOf(0)
+    private var powerSave by mutableStateOf(false)
+    private var lastEnhanceKey = "0:0"
+    private var lastThermalCheckAt = 0L
+    private var lastDropCheckAt = 0L
+    private var lastDroppedTotal = 0
+    private var prevDropDelta = 0
+    val enhanceMode get() = prefs.enhanceMode
+    val enhanceStrength get() = prefs.enhanceStrength
+    val enhancerStatus: EnhancerAvailability
+        get() = EnhancerGuard.evaluate(
+            caps = enhancerCaps,
+            driverFailed = enhancerDriverFailed,
+            thermalStatus = thermalStatus,
+            powerSave = powerSave,
+            casting = tv != null,
+            onVlc = onVlc,
+            isAudio = current?.audio == true,
+            videoWidth = videoWidth,
+            videoHeight = videoHeight,
+            videoFps = videoFps,
+        )
+    val enhancerActive get() = enhancerStatus.enabled && videoWidth > 0 && videoHeight > 0 && prefs.enhanceMode != EnhanceMode.OFF && !onVlc && tv == null
     var error by mutableStateOf<String?>(null); private set
     var speed by mutableStateOf(1f); private set
     var software by mutableStateOf(false); private set
@@ -210,7 +240,14 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         override fun onPlayerError(e: PlaybackException) = failed(e)
         override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED) finished() }
         override fun onTracksChanged(tracks: Tracks) { if (!onVlc && tv == null) { if (unsupported(tracks)) return; readTracks() } }
-        override fun onVideoSizeChanged(s: VideoSize) { if (!onVlc && tv == null && s.width > 0) { videoWidth = (s.width * s.pixelWidthHeightRatio).toInt(); videoHeight = s.height } }
+        override fun onVideoSizeChanged(s: VideoSize) {
+            if (!onVlc && tv == null && s.width > 0) {
+                videoWidth = (s.width * s.pixelWidthHeightRatio).toInt()
+                videoHeight = s.height
+                videoFps = exo.videoFormat?.frameRate?.takeIf { it > 0f } ?: 0f
+                syncVideoEffects()
+            }
+        }
         override fun onCues(group: CueGroup) { if (!onVlc && tv == null) cues = group.cues }
     }
 
@@ -239,24 +276,40 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         open(at)
     }
 
-    /** Opens a link or a file handed over by another app. */
+    /** Opens a link or a file handed over by another app without blocking the UI thread on slow ContentProviders. */
     fun playUri(uri: Uri, title: String? = null) {
         if (current?.uri == uri && player.playbackState != Player.STATE_IDLE) { play(); return }
-        var name = title ?: uri.lastPathSegment?.substringAfterLast('/') ?: uri.toString()
-        var size = 0L
-        if (uri.scheme == "content") runCatching {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                if (c.moveToFirst()) { c.getString(0)?.let { name = it }; size = c.getLong(1) }
-            }
-        } else if (uri.scheme == "file") size = File(uri.path!!).length()
-        val path = if (uri.scheme == "file") uri.path!! else ""
+        val fallbackName = title ?: uri.lastPathSegment?.substringAfterLast('/') ?: uri.toString()
+        val path = if (uri.scheme == "file") uri.path.orEmpty() else ""
+        val initialSize = if (uri.scheme == "file" && path.isNotEmpty()) runCatching { File(path).length() }.getOrDefault(0L) else 0L
         val webStream = uri.scheme == "http" || uri.scheme == "https"
         val cleanPath = uri.toString().substringBefore('?').substringBefore('#').lowercase()
         val likelyLive = webStream && (
             cleanPath.endsWith(".m3u8") || cleanPath.endsWith(".ts") || cleanPath.endsWith(".mpd") ||
                 !Regex("""\.(mp4|m4v|mkv|webm|mov|avi|wmv|flv|mp3|m4a|aac|flac|ogg|opus|wav)$""").containsMatchIn(cleanPath)
             )
-        play(listOf(Media(uri, path, name, size, 0, System.currentTimeMillis(), false, live = likelyLive)), 0)
+        val stableKey = if (uri.scheme == "content") uri.toString() else null
+        play(listOf(Media(uri, path, fallbackName, initialSize, 0, System.currentTimeMillis(), false, customKey = stableKey, live = likelyLive)), 0)
+        if (uri.scheme == "content") {
+            val gen = playGeneration
+            scope.launch {
+                val resolved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) c.getString(0) to c.getLong(1).coerceAtLeast(0L) else null
+                        }
+                    }.getOrNull()
+                } ?: return@launch
+                val cur = current
+                if (playGeneration == gen && cur != null && cur.uri == uri) {
+                    val updatedName = title ?: resolved.first?.takeIf { it.isNotBlank() } ?: cur.name
+                    if (updatedName != cur.name || resolved.second != cur.size) {
+                        queue = queue.mapIndexed { idx, item -> if (idx == index) item.copy(name = updatedName, size = resolved.second) else item }
+                        onItemChanged()
+                    }
+                }
+            }
+        }
     }
 
     fun addToQueue(items: List<Media>, next: Boolean) {
@@ -300,6 +353,9 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
 
     private fun open(i: Int, from: Long? = null, onlyVlc: Boolean = false, forceSoftware: Boolean? = null, start: Boolean = true) {
         val m = queue.getOrNull(i) ?: return
+        playGeneration++
+        serviceStopJob?.cancel()
+        serviceStopJob = null
         val newItem = i != index || from == null
         index = i
         error = null
@@ -320,7 +376,8 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
             subtitlesFound = emptyList()
             audioTracks = emptyList(); textTracks = emptyList()
             videoTiers = emptyList(); pinnedQualityId = null; castActiveTierIndex = -1
-            videoWidth = m.width; videoHeight = m.height
+            videoWidth = m.width; videoHeight = m.height; videoFps = 0f
+            lastDroppedTotal = 0; prevDropDelta = 0; lastDropCheckAt = 0L
             loopA = -1; loopB = -1
             setDelays(0, 0)
             resumePrompt = null; resumedFrom = null
@@ -362,6 +419,8 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
             .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, external != null)
             .setPreferredAudioLanguages(*Languages.spellings(prefs.audioLanguage)).setPreferredTextLanguages(*Languages.spellings(prefs.subtitleLanguage)).build()
+        refreshEnhancerEnvironment(force = true)
+        syncVideoEffects()
         // Position 0 of a broadcast is the oldest part still online, about to vanish. No position means "now".
         if (at == 0L) player.setMediaItem(item) else player.setMediaItem(item, at)
         player.setPlaybackSpeed(speed)
@@ -371,7 +430,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         effects.apply()
         position = at
         duration = m.duration
-        startService()
+        ensureService()
         startTicker()
         onItemChanged()
         if (newItem) findSubtitles(m)
@@ -398,9 +457,14 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         onPlayerSwapped(player)
     }
 
-    private fun startService() {
+    fun ensureService() {
+        serviceStopJob?.cancel()
+        serviceStopJob = null
         // Refused only when the app is in the background, where the running service carries on.
-        if (!serviceRunning) runCatching { context.startService(Intent(context, PlaybackService::class.java)) }
+        if (!serviceRunning || serviceStopping) {
+            serviceStopping = false
+            runCatching { context.startService(Intent(context, PlaybackService::class.java)) }
+        }
     }
 
     // Failure handling
@@ -424,6 +488,20 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
 
     private fun failed(e: PlaybackException) {
         val m = current ?: return
+        // If a GPU shader fails to compile/run on this vendor driver, disable it for the session and keep playing smoothly.
+        val effectFailure = e.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
+            e.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED ||
+            e.cause?.javaClass?.simpleName?.contains("VideoFrameProcessing") == true ||
+            e.cause?.javaClass?.simpleName?.contains("GlException") == true
+        if (effectFailure && !onVlc && tv == null && (prefs.enhanceMode != EnhanceMode.OFF || lastEnhanceKey != "0:0")) {
+            enhancerDriverFailed = true
+            prefs.enhanceMode = EnhanceMode.OFF
+            syncVideoEffects(force = true)
+            message = "Video enhancer isn't supported on this phone's graphics driver · Turned off"
+            val at = if (isLive()) 0 else position
+            scope.launch { if (current === m) open(index, from = at, onlyVlc = false, forceSoftware = false, start = wantsPlay) }
+            return
+        }
         // Fell too far behind a broadcast: jump back to the present.
         if (e.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && !onVlc && tv == null) { player.seekToDefaultPosition(); player.prepare(); return }
         if (reconnect()) return
@@ -477,7 +555,8 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     /** Stops the current item on the TV while keeping the TV cast connection ready for the next channel or video. */
     fun stopMedia() {
         if (tv == null) { stop(); return }
-        saveProgress()
+        playGeneration++
+        if (hasPlayed || aired || (!isLive() && position > 0)) saveProgress()
         again?.cancel()
         reading?.cancel()
         cancelSync()
@@ -742,8 +821,9 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         }
     }
 
-    fun stop() {
-        saveProgress()
+    fun stop(immediateService: Boolean = false) {
+        val gen = ++playGeneration
+        if (hasPlayed || aired || (!isLive() && position > 0)) saveProgress()
         again?.cancel()
         reconnecting = false
         reconnectAttempt = 0
@@ -760,13 +840,127 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
         error = null
         external = null
         sleepAt = 0
-        context.stopService(Intent(context, PlaybackService::class.java))
+        serviceStopJob?.cancel()
+        if (immediateService) {
+            serviceStopJob = null
+            if (serviceRunning) {
+                serviceStopping = true
+                context.stopService(Intent(context, PlaybackService::class.java))
+            }
+        } else {
+            // Keep the MediaSession service warm briefly so Back -> tapping another channel avoids stop/start thrashing.
+            serviceStopJob = scope.launch {
+                delay(1500)
+                if (playGeneration == gen && current == null && tv == null && connecting == null && serviceRunning) {
+                    serviceStopping = true
+                    context.stopService(Intent(context, PlaybackService::class.java))
+                }
+            }
+        }
     }
 
     /** Turning the TV up also ends mute. */
     fun setTvLevel(v: Float) { val t = tv ?: return; if (muted && v > 0f) toggleMute(); t.setLevel(v) }
     fun toggleMute() { muted = !muted; player.volume = if (muted) 0f else 1f }
     @JvmName("chooseBoost") fun setBoost(percent: Int) { boost = percent; effects.setBoost(percent) }
+
+    /** Sets the GPU shader enhancement mode (0=Off, 1=Crisp, 2=Anime, 3=Ultra Crisp). */
+    fun setEnhanceMode(mode: Int) {
+        val clean = EnhanceMode.clamp(mode)
+        if (clean != EnhanceMode.OFF) {
+            refreshEnhancerEnvironment(force = true)
+            val status = enhancerStatus
+            if (!status.enabled) {
+                status.reason?.let { message = it }
+                return
+            }
+        }
+        prefs.enhanceMode = clean
+        prevDropDelta = 0
+        lastDroppedTotal = exo.videoDecoderCounters?.droppedBufferCount ?: 0
+        lastDropCheckAt = SystemClock.elapsedRealtime()
+        syncVideoEffects()
+    }
+
+    /** Adjusts sharpening intensity (0.2..1.0) without recreating the effect for tiny drags. */
+    fun setEnhanceStrength(value: Float) {
+        val clean = (Math.round(value.coerceIn(0.2f, 1.0f) * 20f) / 20f)
+        if (prefs.enhanceStrength == clean) return
+        prefs.enhanceStrength = clean
+        syncVideoEffects()
+    }
+
+    private fun refreshEnhancerEnvironment(force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastThermalCheckAt < 4_000L) return
+        lastThermalCheckAt = now
+        val nextThermal = EnhancerGuard.readThermalStatus(context)
+        val nextSave = EnhancerGuard.isPowerSaveMode(context)
+        val changed = nextThermal != thermalStatus || nextSave != powerSave
+        thermalStatus = nextThermal
+        powerSave = nextSave
+        if (changed && prefs.enhanceMode != EnhanceMode.OFF) {
+            if (nextThermal >= EnhancerGuard.THERMAL_DISABLE_LEVEL) {
+                prefs.enhanceMode = EnhanceMode.OFF
+                syncVideoEffects(force = true)
+                message = "Phone got warm · Video enhancer turned off"
+            } else if (nextSave) {
+                syncVideoEffects(force = true)
+                message = "Battery Saver is on · Video enhancer paused"
+            }
+        }
+    }
+
+    private fun syncVideoEffects(force: Boolean = false) {
+        if (onVlc || tv != null) return
+        val status = enhancerStatus
+        // Wait until real video dimensions are known before spinning up the GL shader pipeline.
+        val hasSize = videoWidth > 0 && videoHeight > 0
+        val effectiveMode = if (status.enabled && hasSize) EnhanceMode.clamp(prefs.enhanceMode) else EnhanceMode.OFF
+        val strengthStep = (prefs.enhanceStrength.coerceIn(0.2f, 1.0f) * 20f).toInt()
+        val key = "$effectiveMode:$strengthStep"
+        if (!force && key == lastEnhanceKey) return
+        lastEnhanceKey = key
+        val effectsList = if (effectiveMode == EnhanceMode.OFF) {
+            emptyList()
+        } else {
+            listOf(VideoEnhanceEffect(effectiveMode, prefs.enhanceStrength))
+        }
+        val ok = runCatching { exo.setVideoEffects(effectsList) }.isSuccess
+        if (!ok && effectiveMode != EnhanceMode.OFF) {
+            enhancerDriverFailed = true
+            prefs.enhanceMode = EnhanceMode.OFF
+            lastEnhanceKey = "0:0"
+            runCatching { exo.setVideoEffects(emptyList()) }
+            message = "Video enhancer isn't supported on this phone · Turned off"
+        }
+    }
+
+    private fun checkEnhancerHealth() {
+        if (!enhancerActive) return
+        refreshEnhancerEnvironment()
+        if (!enhancerActive) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastDropCheckAt < 2_000L) return
+        val dropped = exo.videoDecoderCounters?.droppedBufferCount ?: return
+        if (lastDropCheckAt == 0L || dropped < lastDroppedTotal) {
+            lastDropCheckAt = now
+            lastDroppedTotal = dropped
+            prevDropDelta = 0
+            return
+        }
+        val delta = dropped - lastDroppedTotal
+        lastDropCheckAt = now
+        lastDroppedTotal = dropped
+        if (EnhancerGuard.shouldDropForPerformance(delta, prevDropDelta, playing, buffering)) {
+            prefs.enhanceMode = EnhanceMode.OFF
+            syncVideoEffects(force = true)
+            message = "Enhancer turned off to keep video smooth"
+            prevDropDelta = 0
+        } else {
+            prevDropDelta = delta
+        }
+    }
 
     fun markLoop() { when { loopA < 0 -> loopA = position; loopB < 0 && position > loopA + 500 -> { loopB = position; seekTo(loopA) }; else -> { loopA = -1; loopB = -1 } } }
     fun clearLoop() { loopA = -1; loopB = -1 }
@@ -790,6 +984,7 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
                     if (loopB in 1..position) seekTo(loopA)
                     showLines()
                     if (SystemClock.elapsedRealtime() - lastSave > 5000) saveProgress()
+                    checkEnhancerHealth()
                 }
                 if (sleepAt > 0 && SystemClock.elapsedRealtime() >= sleepAt) { sleepAt = 0; pause() }
             }
@@ -922,8 +1117,9 @@ class PlayerHub(private val context: Context, private val prefs: Prefs, private 
     private fun findSubtitles(m: Media) {
         probe?.cancel()
         probe = scope.launch {
-            val saved = db.subtitle(m.key)
-            subtitlesFound = withContext(Dispatchers.IO) { sidecars(m) }
+            val (saved, foundSidecars) = withContext(Dispatchers.IO) { db.subtitle(m.key) to sidecars(m) }
+            if (current !== m) return@launch
+            subtitlesFound = foundSidecars
             when {
                 saved != null && saved.first.isEmpty() -> { chosenSubtitle = true; subtitlesOff = true; disableEmbedded() }
                 saved != null && loadSubtitle(Uri.parse(saved.first), quiet = true) -> setDelays(audioDelay, saved.second)

@@ -36,7 +36,7 @@ class Delays {
 
 /** Opens files, private files and web addresses alike. */
 fun dataSources(context: Context, vault: Vault, http: DefaultHttpDataSource.Factory): DataSource.Factory {
-    http.setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15_000).setReadTimeoutMs(20_000)
+    http.setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(8_000).setReadTimeoutMs(12_000)
     val normal = DefaultDataSource.Factory(context, http)
     return DataSource.Factory { RoutingDataSource(normal.createDataSource(), VaultDataSource(vault)) }
 }
@@ -54,10 +54,14 @@ fun buildExo(context: Context, delays: Delays, audioSession: Int, vault: Vault, 
     }.setEnableDecoderFallback(true)
 
     val sources = dataSources(context, vault, http)
+    val retryPolicy = object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(5) {
+        override fun getMinimumLoadableRetryCount(dataType: Int): Int =
+            if (dataType == C.DATA_TYPE_MANIFEST) 2 else 5
+    }
 
     return ExoPlayer.Builder(context, renderers)
-        // A shaky network gets more tries at each piece before playback gives up.
-        .setMediaSourceFactory(DefaultMediaSourceFactory(sources).setLoadErrorHandlingPolicy(androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(6)))
+        // Manifests fail fast on dead streams while active media segments get extra retries on shaky networks.
+        .setMediaSourceFactory(DefaultMediaSourceFactory(sources).setLoadErrorHandlingPolicy(retryPolicy))
         // Lowers the volume for short interruptions, and pauses for calls and other players.
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         .setHandleAudioBecomingNoisy(true)

@@ -30,13 +30,25 @@ import java.net.URLEncoder
 import java.util.Locale
 
 /** One stream from a playlist. [list] is empty for the built-in ones. */
-data class Channel(val name: String, val url: String, val logo: String, val category: String, val country: String, val note: String, val headers: Map<String, String>, val list: String) {
-    fun media(): Media {
+data class Channel(
+    val name: String,
+    val url: String,
+    val logo: String,
+    val category: String,
+    val country: String,
+    val note: String,
+    val headers: Map<String, String>,
+    val list: String,
+    val tvgId: String = "",
+) {
+    private val cachedMedia by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val ext = url.substringBefore('?').substringAfterLast('.', "").lowercase()
         // Provider lists mix films in with the channels.
         val film = ext != "ts" && ext in Library.VIDEO_EXT
-        return Media(Uri.parse(url), "", if (film) "$name.$ext" else name, 0, 0, System.currentTimeMillis(), false, customKey = url, live = !film, headers = headers)
+        Media(Uri.parse(url), "", if (film) "$name.$ext" else name, 0, 0, 0L, false, customKey = url, live = !film, headers = headers)
     }
+
+    fun media(): Media = cachedMedia
 }
 
 data class StreamList(val name: String, val url: String)
@@ -46,6 +58,7 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
     val all = MutableStateFlow<List<Channel>?>(null)
     var loading by mutableStateOf(false); private set
     var problem by mutableStateOf<String?>(null)
+    @Volatile var epgUrls: List<String> = emptyList(); private set
     private val dir = File(context.filesDir, "channels").apply { mkdirs() }
 
     val lists: List<StreamList> get() = JSONArray(prefs.streamLists).let { a -> (0 until a.length()).map { i -> a.getJSONObject(i).run { StreamList(getString("name"), getString("url")) } } }
@@ -124,11 +137,14 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
     private fun file(url: String) = File(dir, "${java.util.UUID.nameUUIDFromBytes(url.toByteArray())}.m3u")
 
     private fun readAll(own: List<StreamList> = lists): List<Channel> {
+        val foundEpg = LinkedHashSet<String>()
         val saved = file(PUBLIC)
         // A build may carry a starting list in its assets. Without one, the first download fills the library.
         val source = if (saved.exists()) saved.inputStream() else runCatching { context.assets.open("channels.m3u") }.getOrNull()
-        val public = source?.bufferedReader()?.use { parse(it, "") }.orEmpty().filter(::isListed)
-        return own.flatMap { l -> file(l.url).takeIf { it.exists() }?.bufferedReader()?.use { parse(it, l.name) }.orEmpty() } + public
+        val public = source?.bufferedReader()?.use { parse(it, "", foundEpg) }.orEmpty().filter(::isListed)
+        val mine = own.flatMap { l -> file(l.url).takeIf { it.exists() }?.bufferedReader()?.use { parse(it, l.name, foundEpg) }.orEmpty() }
+        epgUrls = foundEpg.toList()
+        return mine + public
     }
 
     private fun copyLocal(uri: Uri, dest: File) {
@@ -231,7 +247,7 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
         private val quality = Regex("""\s*\((\d{3,4}[pi])\)""")
         private val marks = Regex("""\s*\[([^\]]+)]""")
 
-        fun parse(r: BufferedReader, list: String): List<Channel> {
+        fun parse(r: BufferedReader, list: String, foundEpgUrls: MutableSet<String>? = null): List<Channel> {
             val out = ArrayList<Channel>()
             var name: String? = null
             var at = emptyMap<String, String>()
@@ -240,6 +256,9 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
             for (raw in r.lineSequence()) {
                 val l = raw.trimStart('\uFEFF').trim()
                 when {
+                    l.startsWith("#EXTM3U", ignoreCase = true) -> {
+                        foundEpgUrls?.addAll(EpgParser.extractEpgUrls(l))
+                    }
                     l.startsWith("#EXTINF", ignoreCase = true) -> {
                         at = attribute.findAll(l).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
                         val comma = l.indexOf(',', l.lastIndexOf('"').coerceAtLeast(0))
@@ -258,7 +277,7 @@ class Channels(private val context: Context, private val prefs: Prefs, private v
                         val full = name!!
                         val clean = full.replace(quality, "").replace(marks, "").trim().ifEmpty { full.ifEmpty { "Channel" } }
                         val note = (quality.findAll(full).map { it.groupValues[1] } + marks.findAll(full).map { it.groupValues[1] }).joinToString(" · ")
-                        if ("://" in l) out += Channel(clean, l.substringBefore('|'), at["tvg-logo"].orEmpty(), group.substringBefore(';').ifEmpty { "Other" }.replace("Undefined", "Other"), country(at), note, HashMap(headers), list)
+                        if ("://" in l) out += Channel(clean, l.substringBefore('|'), at["tvg-logo"].orEmpty(), group.substringBefore(';').ifEmpty { "Other" }.replace("Undefined", "Other"), country(at), note, HashMap(headers), list, at["tvg-id"].orEmpty())
                         name = null
                         if (out.size >= 100_000) return out
                     }

@@ -56,6 +56,7 @@ class PlayerActivity : ComponentActivity() {
     var volumeKeys by mutableStateOf(0); private set
     private var hostEngine = false
     private var shown = false
+    private var sessionGen = 0L
 
     private val pickSubtitle = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -64,7 +65,10 @@ class PlayerActivity : ComponentActivity() {
         }
     }
     private val pipButtons = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) { when (i.getIntExtra("do", 0)) { 0 -> hub.previous(); 1 -> hub.toggle(); 2 -> hub.next() } }
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.getIntExtra("do", 0)) { 0 -> hub.previous(); 1 -> hub.toggle(); 2 -> hub.next() }
+            if (!closing && !isFinishing) sessionGen = hub.playGeneration
+        }
     }
 
     override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(App.scaled(base))
@@ -78,11 +82,15 @@ class PlayerActivity : ComponentActivity() {
         host.onWindow = hub::setWindow
         ContextCompat.registerReceiver(this, pipButtons, IntentFilter(PIP), ContextCompat.RECEIVER_NOT_EXPORTED)
         if (savedInstanceState == null) handle(intent)
+        sessionGen = hub.playGeneration
         requestedOrientation = orientation()
         setContent {
             MyTheme(resolveTheme(app.prefs).let { if (it.dark) it else themes[0] }) {
                 LaunchedEffect(hub.onVlc, hub.tv == null) { engineChanged() }
-                LaunchedEffect(hub.current == null) { if (hub.current == null) close() }
+                LaunchedEffect(hub.playGeneration, shown, closing) {
+                    if (shown && !closing && !isFinishing) sessionGen = hub.playGeneration
+                }
+                LaunchedEffect(hub.current == null) { if (hub.current == null && !closing) close() }
                 LaunchedEffect(hub.playing, going, canShrink, inPip, hub.videoWidth, hub.tv == null) {
                     // The TV shows the picture while casting, so the phone may sleep.
                     if (hub.playing && hub.tv == null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -118,7 +126,15 @@ class PlayerActivity : ComponentActivity() {
         return true
     }
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handle(intent); requestedOrientation = orientation() }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        newest = this
+        closing = false
+        setIntent(intent)
+        handle(intent)
+        sessionGen = hub.playGeneration
+        requestedOrientation = orientation()
+    }
 
     private fun handle(i: Intent) {
         fromOutside = (i.action == Intent.ACTION_VIEW || i.action == Intent.ACTION_SEND) && !i.getBooleanExtra("own", false)
@@ -134,14 +150,20 @@ class PlayerActivity : ComponentActivity() {
         if (shown) hub.attach(host)
     }
 
-    override fun onStart() { super.onStart(); shown = true; engineChanged(); bars(barsShown) }
+    override fun onStart() {
+        super.onStart()
+        shown = true
+        if (!closing && !isFinishing && hub.current != null) sessionGen = hub.playGeneration
+        engineChanged()
+        bars(barsShown)
+    }
 
     override fun onStop() {
         super.onStop()
         shown = false
         hub.detach(host)
-        // An older screen can close after a new one opened, and must leave its playback alone.
-        if (newest !== this) return
+        // An older or closing screen must never pause a new stream opened right after pressing Back.
+        if (closing || newest !== this || sessionGen != hub.playGeneration) return
         if (inPip && !isInPictureInPictureMode) { windowClosed(); return }
         if (hub.tv == null && hub.current?.audio == false && (!app.prefs.backgroundPlay || inPip)) hub.pause()
         hub.saveProgress()
@@ -151,10 +173,13 @@ class PlayerActivity : ComponentActivity() {
         if (::host.isInitialized) host.removeCallbacks(settlePip)
         unregisterReceiver(pipButtons)
         // Stays at hand in the bar under the list, paused at the same spot.
-        if (newest === this && isFinishing && hub.floating) windowClosed()
-        if (newest === this && isFinishing && hub.tv == null && hub.current?.audio == false && !app.prefs.backgroundPlay) hub.pause()
-        if (newest === this) hub.floating = false
-        if (newest === this) newest = null
+        val activeOwner = !closing && newest === this && sessionGen == hub.playGeneration
+        if (activeOwner && isFinishing && hub.floating) windowClosed()
+        if (activeOwner && isFinishing && hub.tv == null && hub.current?.audio == false && !app.prefs.backgroundPlay) hub.pause()
+        if (newest === this) {
+            hub.floating = false
+            newest = null
+        }
         super.onDestroy()
     }
 
@@ -223,7 +248,9 @@ class PlayerActivity : ComponentActivity() {
         val library = MainActivity.alive()
         val beneath = library != null && library.taskId == taskId
         if (!shrink || !runCatching { enterPictureInPictureMode(pipParams()) }.getOrDefault(false)) {
-            if (!hub.hasPlayed && hub.tv == null && hub.current?.audio == false && !app.prefs.backgroundPlay) hub.stop()
+            if (hub.tv == null && hub.current?.audio == false && !app.prefs.backgroundPlay) {
+                if (!hub.hasPlayed) hub.stop() else hub.pause()
+            }
             close()
             return
         }
@@ -250,6 +277,7 @@ class PlayerActivity : ComponentActivity() {
         if (closing || isFinishing) return
         if (inPip || isInPictureInPictureMode) { windowClosed(); return }
         closing = true
+        if (newest === this) newest = null
         if (::host.isInitialized) host.removeCallbacks(settlePip)
         if (fromOutside) {
             if (isTaskRoot) finishAndRemoveTask() else { moveTaskToBack(true); finish() }
@@ -294,10 +322,11 @@ class PlayerActivity : ComponentActivity() {
     /** Closed with X or dragged away: the video ends for good and leaves no bar behind. Its position is kept for next time. */
     private fun windowClosed() {
         closing = true
+        if (newest === this) newest = null
         if (::host.isInitialized) host.removeCallbacks(settlePip)
         inPip = false
-        if (hub.tv == null && hub.current?.audio != true) hub.stop() // a song started meanwhile plays on
-        hub.floating = false
+        if (sessionGen == hub.playGeneration && hub.tv == null && hub.current?.audio != true) hub.stop() // a song started meanwhile plays on
+        if (sessionGen == hub.playGeneration) hub.floating = false
         // The library shares the player's task, so only a task holding nothing but the player may go.
         if (!isFinishing) { if (isTaskRoot) finishAndRemoveTask() else finish() }
     }

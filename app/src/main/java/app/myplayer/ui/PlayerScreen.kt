@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.myplayer.PlayerActivity
 import app.myplayer.data.Prefs
+import app.myplayer.player.EnhanceMode
 import app.myplayer.player.Looks
 import app.myplayer.player.PlayerHub
 import app.myplayer.player.Ratio
@@ -684,7 +685,7 @@ private fun Controls(a: PlayerActivity, look: Look, camera: Boolean, touched: ()
                     Btn(if (liked) Icons.Heart else Icons.HeartLine, if (liked) "Remove from favorites" else "Add to favorites", tint = if (liked) MaterialTheme.colorScheme.primary else Color.White) { onLike(); touched() }
                 }
                 Btn(Icons.Cast, if (hub.tv != null) "Casting" else "Cast", tint = if (hub.tv != null || hub.connecting != null) MaterialTheme.colorScheme.primary else Color.White) { open("cast") }
-                if (!casting) Btn(Icons.Enhance, "Visual Enhancer", tint = if (look.enhance > 0) MaterialTheme.colorScheme.primary else Color.White) { open("enhance") }
+                if (!casting) Btn(Icons.Enhance, "Visual Enhancer", tint = if (hub.enhancerActive || look.enhance > 0) MaterialTheme.colorScheme.primary else Color.White) { open("enhance") }
                 Btn(Icons.CC, "Subtitle") { open("subtitle") }
                 Btn(Icons.Playlist, "Playing queue") { open("queue") }
                 Btn(Icons.More, "More") { open("more") }
@@ -714,31 +715,48 @@ private fun Controls(a: PlayerActivity, look: Look, camera: Boolean, touched: ()
             val at = drag?.toLong() ?: hub.position
             if (live) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(
                         Modifier.clip(RoundedCornerShape(12.dp)).clickable { open("more"); touched() }.padding(horizontal = 6.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(Modifier.size(8.dp).background(if (hub.reconnecting) Color(0xFFFFB300) else Color.Red, CircleShape))
-                        Text("LIVE · ${p.liveBufferSec}s", Modifier.padding(start = 6.dp), fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        Text("LIVE · ${p.liveBufferSec}s", Modifier.padding(start = 6.dp), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        hub.qualityBadge(),
-                        Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0x26FFFFFF)).clickable { open("quality"); touched() }.padding(horizontal = 10.dp, vertical = 4.dp),
-                        fontSize = 12.sp,
-                        color = if (hub.pinnedQualityId != null) MaterialTheme.colorScheme.primary else Color.White,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        "Catch up",
-                        Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0x26FFFFFF)).clickable { hub.jumpToLive(); touched() }.padding(horizontal = 10.dp, vertical = 4.dp),
-                        fontSize = 12.sp,
-                        color = Color.White,
-                    )
+                    Row(
+                        Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            hub.qualityBadge(),
+                            Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0x26FFFFFF)).clickable { open("quality"); touched() }.padding(horizontal = 9.dp, vertical = 4.dp),
+                            fontSize = 11.5.sp,
+                            color = if (hub.pinnedQualityId != null) MaterialTheme.colorScheme.primary else Color.White,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            "Guide",
+                            Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0x26FFFFFF)).clickable { open("epg"); touched() }.padding(horizontal = 9.dp, vertical = 4.dp),
+                            fontSize = 11.5.sp,
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            "Catch up",
+                            Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0x26FFFFFF)).clickable { hub.jumpToLive(); touched() }.padding(horizontal = 9.dp, vertical = 4.dp),
+                            fontSize = 11.5.sp,
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
             else Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -864,7 +882,11 @@ private fun PanelContent(a: PlayerActivity, name: String, look: Look, levels: Le
             }, scroll = false) { QueueList(hub, Modifier.weight(1f)) }
         }
         "eq" -> Panel("Equalizer", back, end = { Knob(p.eqOn, Modifier.clickable { p.eqOn = !p.eqOn; hub.effects.apply() }) }, scroll = false) { EqualizerPanel(a.app, Modifier.weight(1f), false) }
-        "enhance" -> Panel("Visual Enhancer", back) { Choices(Looks.names, look.enhance) { look.enhance = it } }
+        "enhance" -> EnhancePanel(a, look, back)
+        "epg" -> Panel("TV Guide", back, scroll = false) {
+            val ch = hub.current?.uri?.toString()?.let { a.app.channels.find(it) }
+            EpgGuideBody(a.app, ch, Modifier.weight(1f))
+        }
         "filter" -> Panel("Color Filter", back) { Text("Makes colors easier to tell apart if you are colorblind.", Modifier.padding(16.dp, 4.dp), fontSize = 13.sp, color = Color(0x99FFFFFF)); Choices(Looks.filterNames, look.filter) { look.filter = it } }
         "bookmark" -> BookmarkPanel(a, back)
         "info" -> Panel("Properties", back) {
@@ -911,6 +933,7 @@ private fun MorePanel(a: PlayerActivity, look: Look, levels: Levels, back: () ->
             { Round(Icons.Cast, "Cast", hub.tv != null) { open("cast") } },
             if (here) ({ Round(Icons.PopUp, "Pop-up Play") { leave(""); a.floatWindow() } }) else null,
             if (local) ({ Round(Icons.Trash, "Delete") { if (a.app.files.canWrite()) delete = true else a.app.toast("Allow access to all files in Settings first.") } }) else null,
+            if (live) ({ Round(Icons.Clock, "TV Guide") { open("epg") } }) else null,
             if (!live) ({ Round(Icons.Bookmark, "Bookmark") { open("bookmark") } }) else null,
             if (local || m.live) ({ Round(if (liked) Icons.Heart else Icons.HeartLine, "Favorites", liked) { if (m.live) a.app.channels.toggleFavorite(m.uri.toString()) else if (liked) db.removeFromPlaylist(Db.FAVORITES, listOf(m.path)) else db.addToPlaylist(Db.FAVORITES, listOf(m.path)) } }) else null,
         ))
@@ -920,7 +943,7 @@ private fun MorePanel(a: PlayerActivity, look: Look, levels: Levels, back: () ->
             if (!live && here) ({ Round(Icons.AB, "AB Repeat", hub.loopA >= 0) { hub.markLoop(); leave("") } }) else null,
             if (here) ({ Round(Icons.Equalizer, "Equalizer", p.eqOn) { open("eq") } }) else null,
             { Round(Icons.Alarm, "Timer", hub.sleepAt > 0 || hub.sleepAfterThis) { open("timer") } },
-            if (here) ({ Round(Icons.Enhance, "Visual Enhancer", look.enhance > 0) { open("enhance") } }) else null,
+            if (here) ({ Round(Icons.Enhance, "Visual Enhancer", hub.enhancerActive || look.enhance > 0) { open("enhance") } }) else null,
         ))
         Rule()
         if (live) {
@@ -971,6 +994,127 @@ private fun MorePanel(a: PlayerActivity, look: Look, levels: Levels, back: () ->
         }
         if (m.uri.scheme == "content") Line("Share", icon = Icons.Share) { a.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/*").putExtra(Intent.EXTRA_STREAM, m.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)) }
         Line("Properties", icon = Icons.Info, end = { Arrow() }) { open("info") }
+    }
+}
+
+@Composable
+private fun EnhancePanel(a: PlayerActivity, look: Look, back: () -> Unit) {
+    val hub = a.hub
+    val p = a.app.prefs
+    val status = hub.enhancerStatus
+    val currentMode = if (status.enabled) hub.enhanceMode else EnhanceMode.OFF
+    var pendingMode by remember { mutableStateOf<Int?>(null) }
+    var strength by remember(p.enhanceStrength) { mutableFloatStateOf(p.enhanceStrength) }
+
+    pendingMode?.let { targetMode ->
+        Ask(
+            "Higher battery usage",
+            "Quality enhancement (${EnhanceMode.names[targetMode]}) runs a real-time GPU shader on every frame. It uses more battery and may warm your phone. It turns off automatically if your phone gets hot or frames start dropping.",
+            "Enable",
+            onYes = {
+                p.enhanceWarned = true
+                pendingMode = null
+                hub.setEnhanceMode(targetMode)
+            },
+            onNo = { pendingMode = null },
+        )
+    }
+
+    Panel("Visual Enhancer", back) {
+        Head("Quality Enhancement (GPU)")
+        if (!status.enabled) {
+            Text(
+                status.reason ?: "Not available on this device or video.",
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x26FFFFFF))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                fontSize = 13.sp,
+                color = Color(0xCCFFFFFF),
+            )
+        } else if (!status.warning.isNullOrEmpty()) {
+            Text(
+                status.warning,
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x26FFB300))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                fontSize = 12.5.sp,
+                color = Color(0xFFFFD54F),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        EnhanceMode.names.forEachIndexed { idx, name ->
+            val selected = currentMode == idx
+            val clickable = idx == EnhanceMode.OFF || status.enabled
+            val rowAlpha = if (clickable) 1f else 0.42f
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .alpha(rowAlpha)
+                    .then(
+                        if (clickable) Modifier.clickable {
+                            if (idx != EnhanceMode.OFF && !p.enhanceWarned) {
+                                pendingMode = idx
+                            } else {
+                                hub.setEnhanceMode(idx)
+                            }
+                        } else Modifier
+                    )
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(20.dp)
+                        .border(2.dp, if (selected) MaterialTheme.colorScheme.primary else Color(0x99FFFFFF), CircleShape),
+                    Alignment.Center,
+                ) {
+                    if (selected) Box(Modifier.size(10.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                }
+                Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                    Text(
+                        name,
+                        fontSize = 15.sp,
+                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                        color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        EnhanceMode.descriptions[idx],
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = Color(0x99FFFFFF),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (status.enabled && currentMode != EnhanceMode.OFF) {
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Sharpness", Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${Math.round(strength * 100)}%", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false)
+            }
+            Seek(
+                strength,
+                0.2f..1.0f,
+                Modifier.padding(horizontal = 16.dp),
+                onDone = { hub.setEnhanceStrength(strength) },
+            ) {
+                strength = it
+                hub.setEnhanceStrength(it)
+            }
+        }
+        Rule()
+        Head("Color Look")
+        Choices(Looks.names, look.enhance) { look.enhance = it }
     }
 }
 

@@ -66,6 +66,10 @@ private class Shown(val groups: List<Pair<String, List<Channel>>>, val place: In
     val flat = groups.flatMap { it.second }
     /** Row number of every header, for the index at the side. */
     val starts = buildMap { var n = 0; groups.forEach { (h, l) -> put(h, n); n += l.size + 1 } }
+    private val indexByUrl by lazy(LazyThreadSafetyMode.NONE) {
+        buildMap(flat.size) { flat.forEachIndexed { idx, ch -> putIfAbsent(ch.url, idx) } }
+    }
+    fun indexOf(c: Channel): Int = indexByUrl[c.url]?.takeIf { flat.getOrNull(it)?.url == c.url } ?: flat.indexOf(c)
 }
 
 internal fun letter(s: String) = s.firstOrNull { it.isLetterOrDigit() }?.let { if (it.code > 127) java.text.Normalizer.normalize("$it", java.text.Normalizer.Form.NFD)[0] else it }?.uppercaseChar()?.let { if (it in 'A'..'Z') "$it" else "#" } ?: "#"
@@ -127,6 +131,7 @@ fun ChannelsScreen(a: MainActivity) {
     var manageList by remember { mutableStateOf<StreamList?>(null) }
     var deletingList by remember { mutableStateOf<StreamList?>(null) }
     var channelMenu by remember { mutableStateOf<Channel?>(null) }
+    var guideChannel by remember { mutableStateOf<Channel?>(null) }
     var clearingRecent by remember { mutableStateOf(false) }
     var clearingFavorites by remember { mutableStateOf(false) }
     var pullingRefresh by remember { mutableStateOf(false) }
@@ -155,7 +160,9 @@ fun ChannelsScreen(a: MainActivity) {
     // Searching from Favorites, Recent, or Mine scopes to that tab first, with a one-tap switch to All channels.
     val shown by produceState<Shown?>(
         null, all, tab, topic, country, own, ownTopic, ownCountry, ownText, searching, searchAllScope, text,
-        p.streamSort, p.ownStreamSort, watched, seed, if (tab == 1 || (searching && !searchAllScope && tab == 1)) favorites else null,
+        p.streamSort, p.ownStreamSort, seed,
+        if (tab == 2 || (searching && !searchAllScope && tab == 2)) watched else null,
+        if (tab == 1 || (searching && !searchAllScope && tab == 1)) favorites else null,
     ) {
         val words = (if (searching) text else if (tab == 3) ownText else "").lowercase().split(' ').filter { it.isNotEmpty() }
         val place = if (searching) SEARCH else tab
@@ -215,8 +222,9 @@ fun ChannelsScreen(a: MainActivity) {
             return
         }
         // The neighbours become the queue, so Next moves through the library in this order.
-        val list = shown?.flat ?: return
-        val at = list.indexOf(c)
+        val currentShown = shown ?: return
+        val list = currentShown.flat
+        val at = currentShown.indexOf(c)
         if (at < 0) return
         val from = (at - 100).coerceAtLeast(0)
         val near = list.subList(from, (at + 100).coerceAtMost(list.size)).map { it.media() }
@@ -688,6 +696,10 @@ fun ChannelsScreen(a: MainActivity) {
                 channelMenu = null
                 play(c)
             }
+            Line("TV Guide / Schedule", icon = Icons.Clock) {
+                channelMenu = null
+                guideChannel = c
+            }
             if (isCurrent) {
                 Line("Reload stream", icon = Icons.Refresh) {
                     channelMenu = null
@@ -722,6 +734,11 @@ fun ChannelsScreen(a: MainActivity) {
                     manageList = ownerList
                 }
             }
+        }
+    }
+    guideChannel?.let { c ->
+        Sheet("${c.name} · TV Guide", { guideChannel = null }, scroll = false, handle = true) {
+            EpgGuideBody(a.app, c)
         }
     }
 }

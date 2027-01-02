@@ -34,6 +34,7 @@ class App : Application() {
     val files by lazy { FileOps(this, db, library) }
     val vault by lazy { Vault(this, prefs, library) }
     val channels by lazy { Channels(this, prefs, scope) }
+    val epg by lazy { app.myplayer.data.EpgStore(this, prefs, channels, scope) }
     val lyrics by lazy { app.myplayer.data.LyricsStore(this) }
     val movies by lazy { app.myplayer.data.Movies(prefs) }
     var lyricsVersion by mutableStateOf(0)
@@ -65,7 +66,7 @@ class App : Application() {
             override fun onActivityDestroyed(a: Activity) = Unit
         })
         scope.launch(Dispatchers.IO) {
-            runCatching { db.cachedProgress(); db.hidden() }
+            runCatching { db.warm() }
             runCatching { files.purgeOldTrash() }
         }
         // Thumbnails are made ahead of time, so the lists don't have to wait for them.

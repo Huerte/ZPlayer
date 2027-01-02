@@ -49,6 +49,9 @@ class Prefs(context: Context) {
     var keepPlaying by bool("keepPlaying", true)        // Back shrinks a playing video instead of closing it
     var audioLanguage by str("audioLanguage", "")
     var subtitleLanguage by str("subtitleLanguage", "")
+    var enhanceMode by int("enhanceMode", 0)            // 0 off, 1 crisp, 2 anime, 3 ultra crisp
+    var enhanceStrength by float("enhanceStrength", 0.6f)
+    var enhanceWarned by bool("enhanceWarned", false)
 
     // Controls
     var gestureBrightness by bool("gestureBrightness", true)
@@ -118,6 +121,8 @@ class Prefs(context: Context) {
     var ownStreamSort by int("ownStreamSort", 4)        // MINE tab: defaults to 4 (original M3U playlist sequence)
     var liveBufferSec by int("liveBufferSec", 15)       // live stream buffer in seconds: 5, 15, 30, 45
     var streamLinks by str("streamLinks", "")           // addresses typed in, newest first
+    var epgUrl by str("epgUrl", "")                     // optional custom XMLTV guide URL
+    var epgUseGmt by bool("epgUseGmt", false)           // false = phone local time, true = GMT/UTC
 
     // Casting
     var askSleep by bool("askSleep", true)              // offer to exempt the app from battery saving
